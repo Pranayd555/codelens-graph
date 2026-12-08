@@ -121,11 +121,25 @@ describe('GraphDB text lines', () => {
     assert.deepEqual(hits(db.searchFileLines('render(', undefined, false, false, 50)), ['a:3']);
   });
 
-  it('literal search does not treat _ or % as wildcards', {
-    todo: 'BUG #30: literal searchFileLines/getTextEntriesByWord use LIKE without ESCAPE and no JS re-check, so "_" and "%" match any characters',
-  }, () => {
+  it('literal search does not treat _ or % as wildcards', () => {
     assert.deepEqual(hits(db.searchFileLines('user_id', undefined, false, false, 50)), ['a:7']);
     assert.deepEqual(db.getTextEntriesByWord('user_id', true).map(e => e.line), [7]);
+  });
+
+  it('literal search matches a % in the query as a plain character', async () => {
+    const fx2 = new GraphFixture();
+    try {
+      const db2 = await fx2.open();
+      const f = fx2.path('e.ts');
+      db2.addFileLines([
+        { filePath: f, line: 1, rawText: 'discount = 100%', tokenType: 'identifier' },
+        { filePath: f, line: 2, rawText: 'discount = 1000', tokenType: 'identifier' },
+      ]);
+      assert.deepEqual(db2.searchFileLines('100%', undefined, false, false, 50).map(r => r.line), [1]);
+      assert.deepEqual(db2.getTextEntriesByWord('100%', true).map(e => e.line), [1]);
+    } finally {
+      fx2.close();
+    }
   });
 
   it('stops a long regex scan once the time budget is spent', async () => {

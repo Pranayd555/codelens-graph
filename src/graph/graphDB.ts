@@ -220,6 +220,12 @@ function importBasesFor(filePath: string): string[] {
   return bases;
 }
 
+// Escapes the LIKE wildcards (% and _) and the escape character itself, for
+// use with ESCAPE '\'. One pass, so a backslash is never escaped twice.
+function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, '\\$&');
+}
+
 function pathKey(p: string): string {
   const normalized = path.normalize(p);
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
@@ -1753,8 +1759,8 @@ export class GraphDB {
     this.refreshFromDiskIfChanged();
     const stmt = this.db.prepare(`SELECT f.id, f.path, l.line, l.raw_text, l.token_type
                                   FROM file_lines l JOIN files f ON l.file_id = f.id
-                                  WHERE lower(l.raw_text) LIKE ?`);
-    stmt.bind([`%${word.toLowerCase()}%`]);
+                                  WHERE lower(l.raw_text) LIKE ? ESCAPE '\\'`);
+    stmt.bind([`%${escapeLike(word.toLowerCase())}%`]);
     const results: any[] = [];
     while (stmt.step()) {
       const [fileId, stored, line, rawText, tokenType] = stmt.get() as [number, string, number, string, string];
@@ -1803,8 +1809,8 @@ export class GraphDB {
     `;
     const params: any[] = [];
     if (!regex) {
-      sql += ' AND lower(l.raw_text) LIKE ?';
-      params.push(`%${normalizedQuery.toLowerCase()}%`);
+      sql += " AND lower(l.raw_text) LIKE ? ESCAPE '\\'";
+      params.push(`%${escapeLike(normalizedQuery.toLowerCase())}%`);
     }
 
     const stmt = this.db.prepare(sql);
