@@ -741,8 +741,8 @@ export class GraphDB {
     const conditions: string[] = [];
     const bindParams: any[] = [];
     for (const token of tokens) {
-      conditions.push('(lower(n.name) LIKE lower(?) OR lower(n.signature) LIKE lower(?) OR lower(n.doc_comment) LIKE lower(?))');
-      const likeParam = `%${token}%`;
+      conditions.push(`(lower(n.name) LIKE lower(?) ESCAPE '\\' OR lower(n.signature) LIKE lower(?) ESCAPE '\\' OR lower(n.doc_comment) LIKE lower(?) ESCAPE '\\')`);
+      const likeParam = `%${escapeLike(token)}%`;
       bindParams.push(likeParam, likeParam, likeParam);
     }
 
@@ -750,10 +750,10 @@ export class GraphDB {
     const orderSql = `
       ORDER BY
         CASE WHEN lower(n.name) = lower(?) THEN 0
-             WHEN lower(n.name) LIKE lower(?) THEN 1
+             WHEN lower(n.name) LIKE lower(?) ESCAPE '\\' THEN 1
              ELSE 2 END, n.name, n.nid
     `;
-    bindParams.push(tokens[0], `${tokens[0]}%`);
+    bindParams.push(tokens[0], `${escapeLike(tokens[0])}%`);
 
     // The config-file filter below runs in JS, so the limit is applied after
     // it — otherwise config files could use up the limit and hide symbols.
