@@ -7,9 +7,11 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
+- **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).
 - **Text search treats `_` and `%` as ordinary characters.** Searching for `user_id` no longer also finds `userXid`, and `100%` no longer matches every line that contains `100` (#30, thanks @NartanNaik in #61).
 - **Symbol search treats `_` and `%` as ordinary characters.** Searching for `get_user` no longer also finds `getXuser`, and `100%` no longer matches `100x` (#63).
+- **Snippets stop at a one-line symbol's end.** A function or method that fits on one line no longer pulls the declarations that follow it into the snippet agents see (#25).
 
 ---
 
