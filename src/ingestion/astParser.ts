@@ -9,7 +9,7 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // every file once on the next scan, so existing users get the fix without a
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
-export const PARSER_VERSION = '3';
+export const PARSER_VERSION = '4';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
 
@@ -877,7 +877,10 @@ export class TreeSitterParser {
           for (const name of new Set(names)) { params.push({ name, rest: false }); }
         } else {
           const name     = nameNode.text.replace(/^\.\.\./, '').trim();
-          if (name && /^\w+$/.test(name)) {
+          // IdentifierName, not just ASCII: JavaScript allows letters, letter
+          // numbers, marks, decimal digits and connector punctuation after the
+          // first character (e.g. `función`, `значение`, `ñame`).
+          if (name && /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$]*$/u.test(name)) {
             params.push({
               name,
               type:         typeNode?.text?.replace(/^:\s*/, '').trim(),
