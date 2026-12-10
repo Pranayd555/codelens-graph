@@ -9,6 +9,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ### Fixed
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).
 - **Text search treats `_` and `%` as ordinary characters.** Searching for `user_id` no longer also finds `userXid`, and `100%` no longer matches every line that contains `100` (#30, thanks @NartanNaik in #61).
+- **The stats sidebar ignores commands it does not recognise.** A message whose command is not one of the sidebar's own buttons (for example `toString` or `constructor`) no longer runs anything in the extension; unknown commands are ignored as they were meant to be (#45).
 
 ---
 
