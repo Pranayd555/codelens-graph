@@ -9,6 +9,7 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // every file once on the next scan, so existing users get the fix without a
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
+// 4: non-ASCII parameter names (#43).
 export const PARSER_VERSION = '4';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
