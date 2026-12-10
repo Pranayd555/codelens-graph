@@ -7,6 +7,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
+- **Call statements are no longer listed as methods in C#, C++, C, Ruby, PHP, Swift and Kotlin files.** An indented line like `  render();` or `  start()` is a call, but the fallback parser for those languages indexed it as a method, so the graph and the file's symbol list showed functions that don't exist. Method declarations are still found, including Ruby `def`, Swift `func` and Kotlin `fun` (#44).
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).
 - **Text search treats `_` and `%` as ordinary characters.** Searching for `user_id` no longer also finds `userXid`, and `100%` no longer matches every line that contains `100` (#30, thanks @NartanNaik in #61).
 
