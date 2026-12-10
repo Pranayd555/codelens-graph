@@ -741,8 +741,8 @@ export class GraphDB {
     const conditions: string[] = [];
     const bindParams: any[] = [];
     for (const token of tokens) {
-      conditions.push('(lower(n.name) LIKE lower(?) OR lower(n.signature) LIKE lower(?) OR lower(n.doc_comment) LIKE lower(?))');
-      const likeParam = `%${token}%`;
+      conditions.push(`(lower(n.name) LIKE lower(?) ESCAPE '\\' OR lower(n.signature) LIKE lower(?) ESCAPE '\\' OR lower(n.doc_comment) LIKE lower(?) ESCAPE '\\')`);
+      const likeParam = `%${escapeLike(token)}%`;
       bindParams.push(likeParam, likeParam, likeParam);
     }
 
@@ -750,10 +750,10 @@ export class GraphDB {
     const orderSql = `
       ORDER BY
         CASE WHEN lower(n.name) = lower(?) THEN 0
-             WHEN lower(n.name) LIKE lower(?) THEN 1
+             WHEN lower(n.name) LIKE lower(?) ESCAPE '\\' THEN 1
              ELSE 2 END, n.name, n.nid
     `;
-    bindParams.push(tokens[0], `${tokens[0]}%`);
+    bindParams.push(tokens[0], `${escapeLike(tokens[0])}%`);
 
     // The config-file filter below runs in JS, so the limit is applied after
     // it — otherwise config files could use up the limit and hide symbols.
@@ -785,8 +785,8 @@ export class GraphDB {
       p.name, p.declaredRange, p.kind, JSON.stringify(p.declaredIn.map(rel)), p.installed ? 1 : 0,
       p.version, rel(p.dir), rel(p.types), rel(p.main), rel(p.readme),
     ]);
-    const current = this.db.exec('SELECT name, declared_range, kind, declared_in, installed, version, dir, types, main, readme FROM packages ORDER BY name')[0]?.values ?? [];
-    if (JSON.stringify(current) === JSON.stringify([...rows].sort((a, b) => String(a[0]).localeCompare(String(b[0]))))) {
+    const current = this.db.exec('SELECT name, declared_range, kind, declared_in, installed, version, dir, types, main, readme FROM packages')[0]?.values ?? [];
+    if (this.samePackages(current, rows)) {
       return false;
     }
 
@@ -801,6 +801,23 @@ export class GraphDB {
     } catch (e) {
       this.db.run('ROLLBACK');
       throw e;
+    }
+    return true;
+  }
+
+  // Package identity is the name; the rest of the row is its content. Answering
+  // "did the content change" with name → row maps keeps the comparison free of
+  // any sort order: SQLite's ORDER BY name is binary, JS localeCompare is not,
+  // and the two disagree for names like "JSONStream" and "axios".
+  private samePackages(current: unknown[][], next: unknown[][]): boolean {
+    if (current.length !== next.length) { return false; }
+    const byName = (rows: unknown[][]) =>
+      new Map(rows.map(row => [String(row[0]), JSON.stringify(row.slice(1))]));
+    const stored = byName(current);
+    const incoming = byName(next);
+    if (stored.size !== incoming.size) { return false; }
+    for (const [name, content] of incoming) {
+      if (stored.get(name) !== content) { return false; }
     }
     return true;
   }

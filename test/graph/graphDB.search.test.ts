@@ -63,6 +63,34 @@ describe('GraphDB.searchNodes', () => {
   });
 });
 
+describe('GraphDB.searchNodes LIKE wildcards', () => {
+  const fx = new GraphFixture();
+  let db: GraphDB;
+
+  before(async () => {
+    db = await fx.open();
+    const a = fx.path('src/names.ts');
+    db.upsertNodes([
+      fileNode(a),
+      makeNode(a, 'get_user', 'function', 1),
+      makeNode(a, 'getXuser', 'function', 2),
+      makeNode(a, '100%', 'variable', 3),
+      makeNode(a, '100x', 'variable', 4),
+    ]);
+  });
+  after(() => fx.close());
+
+  const names = (q: string) => db.searchNodes(q).map(n => n.name);
+
+  it('treats _ in the query as a plain character, not a wildcard', () => {
+    assert.deepEqual(names('get_user'), ['get_user']);
+  });
+
+  it('treats % in the query as a plain character, not a wildcard', () => {
+    assert.deepEqual(names('100%'), ['100%']);
+  });
+});
+
 describe('GraphDB text lines', () => {
   const fx = new GraphFixture();
   let db: GraphDB;
