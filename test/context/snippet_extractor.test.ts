@@ -16,6 +16,7 @@ describe('SnippetExtractor.extractSnippet', () => {
   let longFn: string;
   let wideFn: string;
   let oneLiners: string;
+  let adjacent: string;
 
   before(async () => {
     const body = Array.from({ length: 30 }, (_, i) => `  const v${i} = ${i};`).join('\n');
@@ -26,6 +27,20 @@ describe('SnippetExtractor.extractSnippet', () => {
       'export function first(): number { return 1; }',
       'export function second(): number { return 2; }',
       'export function third(): number { return 3; }',
+      '',
+    ].join('\n'));
+    adjacent = ws.write('src/adjacent.ts', [
+      'export function tiny(): number { return 1; }',
+      '',
+      'export const UNRELATED_BLOCK = [',
+      "  'alpha',",
+      "  'beta',",
+      '];',
+      '',
+      'export function multiline(a: number): number {',
+      '  const doubled = a * 2;',
+      '  return doubled;',
+      '}',
       '',
     ].join('\n'));
     await ws.scan();
@@ -80,11 +95,24 @@ describe('SnippetExtractor.extractSnippet', () => {
     assert.equal(extractor.extractSnippet(makeNode({ name: 'dir', filePath: ws.path('src') })), null);
   });
 
-  it('does not bleed a one-line symbol into the following code', { todo: 'BUG #25: snippetExtractor.ts:173 uses endLine > line, so a symbol with endLine === line gets 12 lines' }, () => {
-    const node = ws.node('first', 'src/oneLiners.ts');
+  it('does not bleed a one-line symbol into the following code', () => {
+    const node = ws.node('tiny', 'src/adjacent.ts');
     assert.equal(node.line, node.endLine, 'parser reports a one-line function');
     const snippet = extractor.extractSnippet(node)!;
-    assert.doesNotMatch(snippet, /second|third/);
+    assert.equal(snippet, 'export function tiny(): number { return 1; }');
+    assert.ok(!snippet.includes('UNRELATED_BLOCK'), 'the next block must not be pulled in');
+    assert.ok(!snippet.includes("'alpha'"), 'no line from the next block');
+  });
+
+  it('still returns the whole body of a multi-line symbol', () => {
+    const node = ws.node('multiline', 'src/adjacent.ts');
+    assert.ok(node.endLine > node.line, 'parser reports a multi-line function');
+    assert.equal(extractor.extractSnippet(node), [
+      'export function multiline(a: number): number {',
+      '  const doubled = a * 2;',
+      '  return doubled;',
+      '}',
+    ].join('\n'));
   });
 });
 
@@ -129,7 +157,7 @@ describe('SnippetExtractor never reads outside the workspace root', () => {
   ];
 
   it('reads files inside the root', () => {
-    assert.equal(extractor.extractSnippet(makeNode({ name: 'inside', filePath: ws.path('src/inside.ts') })), 'export function inside() {}\n');
+    assert.equal(extractor.extractSnippet(makeNode({ name: 'inside', filePath: ws.path('src/inside.ts') })), 'export function inside() {}');
   });
 
   it('refuses an absolute path outside the root', () => {
