@@ -189,7 +189,7 @@ describe('Rust', () => {
     assert.deepEqual(callsFrom(parsed, 'dist'), ['compute']);
   });
 
-  it('emits a fn named new', { todo: 'BUG #40: KEYWORDS contains "new", so Rust constructors `fn new` are dropped (astParser.ts:38, 417)' }, () => {
+  it('emits a fn named new', () => {
     assert.ok(find(parsed, 'new', 'function'));
   });
 

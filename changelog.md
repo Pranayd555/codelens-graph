@@ -7,6 +7,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
+- **Methods and functions named `new`, `delete`, `setup`, `test`, `before` or `after` are kept in the graph.** Declarations like Rust `fn new`, a TypeScript `delete()` method, Python/Vue `setup()` or a `test()` helper were silently skipped because their names look like keywords or test hooks, so constructors and common methods were missing from the graph and from agent context. Test-hook calls such as `it('…', () => {})` are still not indexed (#40).
 - **Parameters with non-ASCII names are kept.** A function like `café(ñame: number)` no longer looks parameterless, and those parameters are no longer reported as undefined. Names using any script (e.g. `función`, `значение`) are recognized (#43).
 - **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).
