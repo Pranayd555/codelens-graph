@@ -98,7 +98,7 @@ describe('ContextBuilder file categories', () => {
   });
   after(() => { db?.close(); ws.close(); });
 
-  it('classifies files by their path inside the workspace, not its parent folders', { todo: 'BUG #23: contextBuilder.ts:205,289,412 classify absolute paths, so a parent folder of the root (lib/, api/, services/...) decides every file\'s category' }, () => {
+  it('classifies files by their path inside the workspace, not its parent folders', () => {
     const out = cb.buildSystemPromptInjection(cb.build('startServer', 0, 2000));
     const all = section(out, 'All workspace files')!;
     assert.match(all, /^\*\*Other:\*\* main\.ts, server\.ts$/m, all);
