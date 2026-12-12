@@ -6,6 +6,9 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 
 ## [Unreleased]
 
+### Added
+- **`.cjs` files are indexed, and `.mjs` is now part of the default extension list.** CommonJS projects that use the `.cjs` extension now show their functions, imports and call links like `.js` files do, so those calls no longer disappear from the graph; `require('./lib/db')` finds `lib/db.cjs`, and `*.config.cjs` counts as a config file. `.mjs` was already parsed as JavaScript, but it was missing from the default `supportedExtensions`, so it was skipped unless you added it by hand (#47).
+
 ### Fixed
 - **Call statements are no longer listed as methods in C#, C++, C, Ruby, PHP, Swift and Kotlin files.** An indented line like `  render();` or `  start()` is a call, but the fallback parser for those languages indexed it as a method, so the graph and the file's symbol list showed functions that don't exist. Method declarations are still found, including Ruby `def`, Swift `func` and Kotlin `fun` (#44).
 - **Parameters with non-ASCII names are kept.** A function like `café(ñame: number)` no longer looks parameterless, and those parameters are no longer reported as undefined. Names using any script (e.g. `función`, `значение`) are recognized (#43).

@@ -21,6 +21,7 @@ const EXTENSION_MAP: Record<string, { language: string; wasm: string }> = {
   '.js':   { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.jsx':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.mjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
+  '.cjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.py':   { language: 'python',     wasm: 'tree-sitter-python.wasm'     },
   '.go':   { language: 'go',         wasm: 'tree-sitter-go.wasm'         },
   '.rs':   { language: 'rust',       wasm: 'tree-sitter-rust.wasm'       },

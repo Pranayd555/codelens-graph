@@ -149,7 +149,7 @@ export interface FileLine {
 
 // ─── Relationship resolution helpers ─────────────────────────────────────────
 
-const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
+const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
 
 // A full resolve can take seconds on large workspaces; it commits and hands
 // the shared extension-host thread back this often.

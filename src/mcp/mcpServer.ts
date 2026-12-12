@@ -290,7 +290,7 @@ export class MCPServer {
               '**/DerivedData/**', '**/xcuserdata/**', '**/.build/**',
             ],
             supportedExtensions: [
-              '.ts','.tsx','.js','.jsx','.mjs',
+              '.ts','.tsx','.js','.jsx','.mjs','.cjs',
               '.py','.go','.rs','.java','.cs',
               '.cpp','.c','.rb','.php','.swift','.kt',
             ],
