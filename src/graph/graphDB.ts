@@ -1726,12 +1726,19 @@ export class GraphDB {
     this.prepareWrite();
     this.db.run('BEGIN');
     try {
-      const fileId = this.fileIdFor(lines[0].filePath, true)!;
       const lineStmt = this.db.prepare(`
         INSERT OR IGNORE INTO file_lines (file_id, line, raw_text, token_type)
         VALUES (?, ?, ?, ?)
       `);
+      // A batch can span several files, so resolve a file id per file rather
+      // than once from the first entry (BUG #31).
+      const fileIds = new Map<string, number>();
       for (const line of lines) {
+        let fileId = fileIds.get(line.filePath);
+        if (fileId === undefined) {
+          fileId = this.fileIdFor(line.filePath, true)!;
+          fileIds.set(line.filePath, fileId);
+        }
         lineStmt.run([fileId, line.line, line.rawText, line.tokenType]);
       }
       lineStmt.free();
