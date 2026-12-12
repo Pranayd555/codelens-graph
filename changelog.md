@@ -7,6 +7,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
+- **Call statements are no longer listed as methods in C#, C++, C, Ruby, PHP, Swift and Kotlin files.** An indented line like `  render();` or `  start()` is a call, but the fallback parser for those languages indexed it as a method, so the graph and the file's symbol list showed functions that don't exist. Method declarations are still found, including Ruby `def`, Swift `func` and Kotlin `fun` (#44).
 - **Parameters with non-ASCII names are kept.** A function like `café(ñame: number)` no longer looks parameterless, and those parameters are no longer reported as undefined. Names using any script (e.g. `función`, `значение`) are recognized (#43).
 - **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).

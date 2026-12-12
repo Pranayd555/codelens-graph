@@ -9,6 +9,8 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // every file once on the next scan, so existing users get the fix without a
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
+// 4: non-ASCII parameter names (#43); the regex fallback no longer indexes
+// indented call statements as methods (#44).
 export const PARSER_VERSION = '4';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
@@ -1309,6 +1311,17 @@ export class TreeSitterParser {
 // ─── Regex fallback (for languages without WASM grammars) ────────────────────
 // Kept lean — only used when tree-sitter can't parse a file.
 
+// A signature with the body brace on the next line still declares a method;
+// nothing else after a call statement looks like an opener.
+function opensBodyOnNextLine(lines: string[], i: number): boolean {
+  for (let j = i + 1; j < lines.length && j <= i + 2; j++) {
+    const next = lines[j].trim();
+    if (next === '') { continue; }
+    return next.startsWith('{');
+  }
+  return false;
+}
+
 class RegexFallbackParser {
   parse(filePath: string, content: string, language: string): ParsedFile {
     const lines = content.split('\n');
@@ -1342,19 +1355,30 @@ class RegexFallbackParser {
       return { filePath, language, nodes, edges, callRefs, parseErrors: [] };
     }
 
-    const patterns: Array<{ r: RegExp; t: NodeType }> = [
+    // A declaration opens a body: `{` on the line, `{` on the next one, or a
+    // `def`/`func`/`fun` keyword. An indented `name(...)` line ending in `;`, or
+    // one followed by another statement, is a call.
+    const methodHead = `^\\s+(?:public\\s+|private\\s+|protected\\s+|static\\s+|async\\s+)*` +
+      `(?!(?:if|for|while|switch|catch|foreach|using|lock|synchronized|with|elif|except|until|unless)\\b)`;
+    const inlineBody = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\{`);
+    const bodyBelow  = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\)(?:\\s+(?:const|noexcept|override|final|mutable))*\\s*$`);
+    const keywordDeclaration = /^\s+(?:[\w@]+\s+)*(?:def|func|fun)\s+(?:<[^>]*>\s*)?(?:[\w:]+\s*\.\s*)?(\w+)/;
+    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean }> = [
       { r: /(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/,                     t: 'class'     },
       { r: /(?:export\s+)?interface\s+(\w+)/,                                  t: 'interface' },
       { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function'  },
       { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function'  },
-      { r: /^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+)*(?!(?:if|for|while|switch|catch|foreach|using|lock|synchronized|with|elif|except|until|unless)\b)(\w+)\s*\(/, t: 'method' },
+      { r: inlineBody,                                                        t: 'method'    },
+      { r: bodyBelow,                                                         t: 'method', opensBodyBelow: true },
+      { r: keywordDeclaration,                                                t: 'method'    },
       { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable'  },
     ];
 
     for (let i = 0; i < lines.length; i++) {
-      for (const { r, t } of patterns) {
+      for (const { r, t, opensBodyBelow } of patterns) {
         const m = r.exec(lines[i]);
         if (!m || !m[1] || m[1] === '__file__') { continue; }
+        if (opensBodyBelow && !opensBodyOnNextLine(lines, i)) { continue; }
         if (KEYWORDS.has(m[1].toLowerCase())) { continue; }
         if (TEST_HOOKS.has(m[1].toLowerCase())) { continue; }
         if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(t)) { continue; }
