@@ -250,12 +250,15 @@ export class ContextBuilder {
       // in multiple files (common copy-paste problem)
       const taskL = task.toLowerCase();
       if (taskL.includes(node.name.toLowerCase()) && node.type !== 'file') {
-        const duplicates = this.db.searchNodes(node.name, 5)
+        // A bounded but generous lookup: the canonical copy must be the same
+        // for every warning, so all copies have to be visible at once.
+        const duplicates = this.db.searchNodes(node.name, 50)
           .filter(n => n.name === node.name && n.id !== node.id && n.type === node.type);
 
         if (duplicates.length > 0) {
+          const canonical = this.pickCanonicalCopy([node, ...duplicates]);
           const locations = duplicates
-            .map(d => `${d.filePath.split('/').slice(-2).join('/')}:${d.line}`)
+            .map(d => `${this.shortPath(d.filePath)}:${d.line}`)
             .join(', ');
 
           diagnoses.push({
@@ -265,13 +268,50 @@ export class ContextBuilder {
             filePath:   node.filePath,
             line:       node.line,
             symbol:     node.name,
-            suggestion: `Use the existing one at ${node.filePath}:${node.line} — do not create another`,
+            suggestion: `Use the existing one at ${this.shortPath(canonical.filePath)}:${canonical.line} — do not create another`,
           });
         }
       }
     }
 
     return diagnoses;
+  }
+
+  // Every copy of a duplicated symbol must point at the same file, otherwise
+  // each one tells the agent to use itself. Prefer the exported copy (the one
+  // callers can import), then the copy the graph already calls, then the
+  // shallowest path, then alphabetical order.
+  private pickCanonicalCopy(copies: GraphNode[]): GraphNode {
+    const root = this.db.getWorkspaceRoot();
+    const rel = (n: GraphNode) => this.relativePath(n.filePath, root);
+    const ranked = copies.map(node => ({
+      node,
+      exported: node.modifiers?.includes('export') ? 0 : 1,
+      callers:  this.db.getEdgesTo(node.id, 'calls').length,
+    }));
+    ranked.sort((a, b) =>
+      a.exported - b.exported
+      || b.callers - a.callers
+      || rel(a.node).split('/').length - rel(b.node).split('/').length
+      || rel(a.node).localeCompare(rel(b.node))
+      || a.node.line - b.node.line
+    );
+    return ranked[0].node;
+  }
+
+  // Workspace-relative, forward slashes, last two segments: the same shape the
+  // warnings use, and never an absolute Windows path.
+  private shortPath(filePath: string): string {
+    return this.relativePath(filePath, this.db.getWorkspaceRoot())
+      .split('/')
+      .filter(Boolean)
+      .slice(-2)
+      .join('/');
+  }
+
+  private relativePath(filePath: string, root: string | null): string {
+    const rel = root ? path.relative(root, filePath) : filePath;
+    return rel.replace(/\\/g, '/');
   }
 
   // ── IMPROVEMENT 1: System prompt injection with snippets + relations ──────
