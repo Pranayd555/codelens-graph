@@ -7,6 +7,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
+- **A file whose first indexing write failed is indexed normally on the next write.** When the database rejected a batch for a new file, the file id kept from the rolled-back write pointed at a row that no longer existed, so the file's symbols were stored but never shown until the workspace was rebuilt. The id is now discarded with the rollback (#33).
 - **Call statements are no longer listed as methods in C#, C++, C, Ruby, PHP, Swift and Kotlin files.** An indented line like `  render();` or `  start()` is a call, but the fallback parser for those languages indexed it as a method, so the graph and the file's symbol list showed functions that don't exist. Method declarations are still found, including Ruby `def`, Swift `func` and Kotlin `fun` (#44).
 - **Parameters with non-ASCII names are kept.** A function like `café(ñame: number)` no longer looks parameterless, and those parameters are no longer reported as undefined. Names using any script (e.g. `función`, `значение`) are recognized (#43).
 - **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
