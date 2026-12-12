@@ -11,6 +11,7 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 - **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
 - **Regex searches with bounded repeats** like `\d{1,3}` work instead of falling back to plain-text search (#34, thanks @anubhavaanand in #55).
 - **Text search treats `_` and `%` as ordinary characters.** Searching for `user_id` no longer also finds `userXid`, and `100%` no longer matches every line that contains `100` (#30, thanks @NartanNaik in #61).
+- **The stats sidebar ignores commands it does not recognise.** A message whose command is not one of the sidebar's own buttons (for example `toString` or `constructor`) no longer runs anything in the extension; unknown commands are ignored as they were meant to be (#45).
 - **Symbol search treats `_` and `%` as ordinary characters.** Searching for `get_user` no longer also finds `getXuser`, and `100%` no longer matches `100x` (#63).
 - **Unchecking a selected folder spelled with a different letter case works on Windows.** With `includeFolders: ["Src"]`, unchecking `src` removes the folder instead of selecting its subfolders (#36).
 - **Snippets stop at a one-line symbol's end.** A function or method that fits on one line no longer pulls the declarations that follow it into the snippet agents see (#25).

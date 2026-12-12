@@ -46,7 +46,9 @@ export class StatsViewProvider implements vscode.WebviewViewProvider {
         enableWorkspace:  'codelens-graph.enableWorkspace',
         disableWorkspace: 'codelens-graph.disableWorkspace',
       };
-      if (map[cmd]) { vscode.commands.executeCommand(map[cmd]); }
+      // Webview messages are untrusted: a bare map[cmd] would resolve toString, constructor and
+      // other Object.prototype names to built-ins and hand them to executeCommand.
+      if (Object.prototype.hasOwnProperty.call(map, cmd)) { vscode.commands.executeCommand(map[cmd]); }
     });
 
     setTimeout(() => this.sendData(), 200);

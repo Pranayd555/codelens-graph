@@ -157,15 +157,13 @@ describe('StatsViewProvider webview messages', () => {
     assert.deepEqual(commands.executed, []);
   });
 
-  it('ignores Object.prototype names as commands',
-    { todo: 'BUG #45: statsView.ts:37-49 looks commands up in a plain object, so toString/constructor/__proto__ call executeCommand with a function/object' },
-    (t) => {
-      const { view } = setup(t);
-      for (const command of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
-        view.webview.receive({ command });
-      }
-      assert.deepEqual(commands.executed, []);
-    });
+  it('ignores Object.prototype names as commands', (t) => {
+    const { view } = setup(t);
+    for (const command of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      view.webview.receive({ command });
+    }
+    assert.deepEqual(commands.executed, []);
+  });
 
   it("'ready' sends the current data and runs no command", async (t) => {
     const { view } = setup(t, { initialized: true, status: 'ready' });
