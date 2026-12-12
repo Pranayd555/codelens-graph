@@ -10,8 +10,9 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
 // 4: non-ASCII parameter names (#43); the regex fallback no longer indexes
-// indented call statements as methods (#44).
-export const PARSER_VERSION = '4';
+// indented call statements as methods (#44). 5: declarations named like
+// keywords or test hooks are kept (#40).
+export const PARSER_VERSION = '5';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
 
@@ -413,8 +414,10 @@ export class TreeSitterParser {
       if (ourType === 'variable' && (this.isCommonJsRequire(tsNode) || this.declaresBoundFunction(tsNode))) { return; }
       const name = this.getNodeName(tsNode, query.nameField, content);
       if (!name || name === '__file__') { return; }
-      if (KEYWORDS.has(name.toLowerCase())) { return; }
-      if (TEST_HOOKS.has(name.toLowerCase())) { return; }
+      // No KEYWORDS/TEST_HOOKS filter on declarations: a reserved word can't be
+      // a declaration name, and test hooks are calls, not declarations, so this
+      // walk never sees `it('...', () => {})`. Filtering by name dropped real
+      // symbols like `delete()`, `setup()` and Rust `fn new` (#40).
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       fileDefinedSymbols.push(name);
     });
@@ -429,8 +432,6 @@ export class TreeSitterParser {
       // Get name
       const name = this.getNodeName(tsNode, query.nameField, content);
       if (!name || name === '__file__') { return; }
-      if (KEYWORDS.has(name.toLowerCase())) { return; }
-      if (TEST_HOOKS.has(name.toLowerCase())) { return; }
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(ourType)) { return; }
 
@@ -1379,8 +1380,13 @@ class RegexFallbackParser {
         const m = r.exec(lines[i]);
         if (!m || !m[1] || m[1] === '__file__') { continue; }
         if (opensBodyBelow && !opensBodyOnNextLine(lines, i)) { continue; }
-        if (KEYWORDS.has(m[1].toLowerCase())) { continue; }
-        if (TEST_HOOKS.has(m[1].toLowerCase())) { continue; }
+        // A name in either list only means this line might be a call statement,
+        // never that a real declaration should be dropped: `delete()` and
+        // `setup()` keep their node, `describe('…', () => {})` does not (#40).
+        if (
+          (KEYWORDS.has(m[1].toLowerCase()) || TEST_HOOKS.has(m[1].toLowerCase())) &&
+          this.isCallStatement(lines, i, m[1])
+        ) { continue; }
         if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(t)) { continue; }
         const nid = makeNodeId(filePath, m[1], i + 1);
         nodes.push({
@@ -1394,6 +1400,17 @@ class RegexFallbackParser {
     }
 
     return { filePath, language, nodes, edges, callRefs, parseErrors: [] };
+  }
+
+  // A bare `name(...)`/`name(...);` line calls the function when nothing opens
+  // a body after it. A declaration has a type or modifier before the name, or
+  // a `{` on this line or the next one.
+  private isCallStatement(lines: string[], lineIndex: number, name: string): boolean {
+    const line = lines[lineIndex].trim();
+    if (!line.startsWith(name)) { return false; }
+    if (!new RegExp(`^${name}\\s*\\(.*\\)\\s*;?$`).test(line)) { return false; }
+    const next = lines.slice(lineIndex + 1, lineIndex + 3).map(l => l.trim()).find(l => l !== '');
+    return !next?.startsWith('{');
   }
 }
 

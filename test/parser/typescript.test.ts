@@ -531,7 +531,7 @@ export function run() { return 1; }
     assert.deepEqual(namesOf(parsed, 'function'), ['run']);
   });
 
-  it('keeps methods named like keywords or test hooks', { todo: 'BUG #40: KEYWORDS/TEST_HOOKS filters drop real declarations named delete/new/setup/before/after/test (astParser.ts:417-418)' }, async () => {
+  it('keeps methods named like keywords or test hooks', async () => {
     const parsed = await fx.parse('holder.ts', `export class Holder {
   delete(key: string) { return key; }
   setup() { return 1; }
