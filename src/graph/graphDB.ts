@@ -1486,6 +1486,13 @@ export class GraphDB {
       return { node, score };
     }).sort((a, b) => b.score - a.score || a.node.filePath.localeCompare(b.node.filePath));
 
+    // A tie with no same-file (100) or imported (80) evidence says nothing about
+    // which definition the call means: two classes can each have a `header`
+    // method. Picking one by file path sends readers to unrelated code, so the
+    // call stays unlinked until something actually identifies the target.
+    const ambiguous = scored.length > 1 && scored[1].score === scored[0].score && scored[0].score < 80;
+    if (ambiguous) { return null; }
+
     if (scored[0].score > 0 || scored.length === 1) { return scored[0].node; }
     return null;
   }
