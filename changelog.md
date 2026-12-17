@@ -7,7 +7,6 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 ## [Unreleased]
 
 ### Fixed
-- **Go files now keep their imports, types, variables and constants.** Imported packages such as `fmt` and `strings` were named nothing and reported as undefined, and `type`, `var` and `const` declarations never appeared in the graph. Aliased imports keep their package name, and grouped `import (…)`, `type (…)`, `var (…)` and `const (…)` blocks list every symbol they declare (#38).
 - **Call statements are no longer listed as methods in C#, C++, C, Ruby, PHP, Swift and Kotlin files.** An indented line like `  render();` or `  start()` is a call, but the fallback parser for those languages indexed it as a method, so the graph and the file's symbol list showed functions that don't exist. Method declarations are still found, including Ruby `def`, Swift `func` and Kotlin `fun` (#44).
 - **Parameters with non-ASCII names are kept.** A function like `café(ñame: number)` no longer looks parameterless, and those parameters are no longer reported as undefined. Names using any script (e.g. `función`, `значение`) are recognized (#43).
 - **Scanning no longer rewrites the dependency manifest when nothing changed.** Package names such as `JSONStream` and `axios` sort differently in the database and in JavaScript, so the index compared them out of order and rewrote the file on every scan (#32).
