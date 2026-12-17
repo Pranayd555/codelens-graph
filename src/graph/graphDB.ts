@@ -620,7 +620,9 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
-      this.recentNids.clear();
+      // The rollback undoes any files row created in this batch; the id it was
+      // cached under must go too, or later writes attach nodes to a missing row.
+      this.clearCaches();
       throw e;
     }
   }
@@ -1256,6 +1258,7 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }
@@ -1738,6 +1741,7 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }
