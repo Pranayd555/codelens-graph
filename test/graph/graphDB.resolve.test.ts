@@ -103,6 +103,8 @@ describe('Call resolution rules', () => {
     return f;
   }
   const fn = (name: string, line = 1, extra: Partial<GraphNode> = {}) => makeNode('', name, 'function', line, extra);
+  const cls = (name: string, line = 1, extra: Partial<GraphNode> = {}) => makeNode('', name, 'class', line, extra);
+  const method = (name: string, line = 1, extra: Partial<GraphNode> = {}) => makeNode('', name, 'method', line, extra);
   const callsOf = (filePath: string, name: string, line = 1) =>
     db.getEdgesFrom(`${filePath}::${name}::${line}`, 'calls').map(e => {
       const target = db.getNode(e.toId)!;
@@ -157,12 +159,44 @@ describe('Call resolution rules', () => {
     assert.deepEqual(callsOf(a, 'main'), ['onlyOne@b.ts:workspace']);
   });
 
-  it('breaks ties between equally scored candidates by file path', async () => {
-    file('z.ts', [fn('dup', 1, { modifiers: ['export'] })]);
-    file('m.ts', [fn('dup', 1, { modifiers: ['export'] })]);
-    const a = file('a.ts', [fn('main')]);
-    await call(a, 'main', 'dup');
-    assert.deepEqual(callsOf(a, 'main'), ['dup@m.ts:workspace']);
+  // Two same-named methods and no import or same-file evidence: the call is a
+  // coin flip between unrelated classes, so no edge is better than a wrong one.
+  it('leaves a call unlinked when same-named methods tie and nothing picks one', async () => {
+    file('context.js', [cls('Context', 1), method('header', 5)], [], 'javascript');
+    file('request.js', [cls('HonoRequest', 1), method('header', 7)], [], 'javascript');
+    const a = file('app.js', [fn('main')], [
+      ['./context', "import { Context } from './context'"],
+      ['./request', "import { HonoRequest } from './request'"],
+    ], 'javascript');
+    await call(a, 'main', 'header', 'c.req');
+    assert.deepEqual(callsOf(a, 'main'), []);
+  });
+
+  // Control: with one definition there is nothing to choose between.
+  it('still links a call to the only definition', async () => {
+    file('context.js', [cls('Context', 1), method('header', 5)], [], 'javascript');
+    file('request.js', [cls('HonoRequest', 1), method('get', 7)], [], 'javascript');
+    const a = file('app.js', [fn('main')], [], 'javascript');
+    await call(a, 'main', 'header', 'c.req');
+    assert.deepEqual(callsOf(a, 'main'), ['header@context.js:workspace']);
+  });
+
+  // Control: the qualifier names an imported binding, so the receiver still
+  // selects that module's method even though another class has the same name.
+  it('keeps resolving a qualified call through its imported binding', async () => {
+    file('context.js', [cls('Context', 1), method('header', 5)], [], 'javascript');
+    file('request.js', [cls('HonoRequest', 1), method('header', 7)], [], 'javascript');
+    const a = file('app.js', [fn('main')], [['./request', "import { req } from './request'"]], 'javascript');
+    await call(a, 'main', 'header', 'req');
+    assert.deepEqual(callsOf(a, 'main'), ['header@request.js:workspace']);
+  });
+
+  // A same-file definition is evidence, so a tie there keeps today's behaviour.
+  it('keeps a same-file definition when several same-named ones exist', async () => {
+    file('other.js', [cls('Other', 1), method('header', 5)], [], 'javascript');
+    const a = file('app.js', [fn('main'), cls('Local', 10), method('header', 12)], [], 'javascript');
+    await call(a, 'main', 'header', 'this');
+    assert.deepEqual(callsOf(a, 'main'), ['header@app.js:same-file']);
   });
 
   it('does not link a recursive call to itself, nor to import or file nodes', async () => {
