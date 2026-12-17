@@ -691,7 +691,7 @@ export class MCPServer {
       async ({ filter, scope, workspace }: { filter?: string; scope?: 'workspace' | 'deps' | 'all'; workspace?: string }) => {
         const { db, workspaceRoot } = await this.getWorkspaceContext(workspace);
         db.refreshFromDiskIfChanged();
-        const classifier = new FileClassifier();
+        const classifier = new FileClassifier(() => workspaceRoot);
         const allFiles   = db.getAllFiles(scope ?? 'workspace');
         const groups     = classifier.groupFiles(allFiles);
         const lines      = ['## Workspace (' + allFiles.length + ' files, scope: ' + (scope ?? 'workspace') + ')', ''];

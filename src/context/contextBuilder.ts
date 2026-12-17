@@ -33,7 +33,7 @@ function extractKeywords(text: string): string[] {
 
 export class ContextBuilder {
   private snippets    = new SnippetExtractor(() => this.db.getWorkspaceRoot());
-  private classifier  = new FileClassifier();
+  private classifier  = new FileClassifier(() => this.db.getWorkspaceRoot());
 
   constructor(private db: GraphDB) {}
 
