@@ -160,18 +160,26 @@ describe('ContextBuilder on a small app', () => {
       assert.match(section(cb.buildSystemPromptInjection(ctx), 'Warnings')!, /^- "sendEmail" \(function\) exists in 2 places/m);
     });
 
-    it('recommends one and the same copy of a duplicated symbol', { todo: 'BUG #22: contextBuilder.ts:268 suggests "Use the existing one at <this node>", so each copy tells the agent to use itself' }, () => {
+    it('recommends one and the same copy of a duplicated symbol', () => {
       const ctx = cb.build('sendEmail', 0, 5000);
-      const suggestions = new Set(ctx.diagnoses.filter(d => d.type === 'duplicate_symbol').map(d => d.suggestion));
+      const dups = ctx.diagnoses.filter(d => d.type === 'duplicate_symbol');
+      const suggestions = new Set(dups.map(d => d.suggestion));
       assert.equal(suggestions.size, 1, [...suggestions].join('\n'));
+      assert.equal(dups[0].suggestion, 'Use the existing one at services/emailService.ts:1 — do not create another');
     });
 
-    it('lists duplicate locations as short paths', { todo: 'BUG #22: contextBuilder.ts:258 splits on "/" only, so on Windows the whole absolute path is printed' }, () => {
+    it('lists duplicate locations as short paths', () => {
       const ctx = cb.build('sendEmail', 0, 5000);
       for (const d of ctx.diagnoses.filter(x => x.type === 'duplicate_symbol')) {
         assert.ok(!d.message.includes(ws.root), d.message);
         assert.match(d.message, /exists in 2 places: (legacy|services)\/emailService\.ts:1$/);
       }
+    });
+
+    it('leaves advice for a symbol with a single definition on its absolute path', () => {
+      const ctx = cb.build('registerUser', 0, 5000);
+      const d = ctx.diagnoses.find(x => x.type === 'undefined_ref')!;
+      assert.equal(d.suggestion, `"hashPassword" is defined in ${ws.node('hashPassword').filePath}:1. Add: import { hashPassword } from '../utils/crypto';`);
     });
   });
 

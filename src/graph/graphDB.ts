@@ -149,7 +149,7 @@ export interface FileLine {
 
 // ─── Relationship resolution helpers ─────────────────────────────────────────
 
-const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
+const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
 
 // A full resolve can take seconds on large workspaces; it commits and hands
 // the shared extension-host thread back this often.
@@ -620,7 +620,9 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
-      this.recentNids.clear();
+      // The rollback undoes any files row created in this batch; the id it was
+      // cached under must go too, or later writes attach nodes to a missing row.
+      this.clearCaches();
       throw e;
     }
   }
@@ -1256,6 +1258,7 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }
@@ -1485,6 +1488,13 @@ export class GraphDB {
       if (node.type === 'function' || node.type === 'method') { score += 3; }
       return { node, score };
     }).sort((a, b) => b.score - a.score || a.node.filePath.localeCompare(b.node.filePath));
+
+    // A tie with no same-file (100) or imported (80) evidence says nothing about
+    // which definition the call means: two classes can each have a `header`
+    // method. Picking one by file path sends readers to unrelated code, so the
+    // call stays unlinked until something actually identifies the target.
+    const ambiguous = scored.length > 1 && scored[1].score === scored[0].score && scored[0].score < 80;
+    if (ambiguous) { return null; }
 
     if (scored[0].score > 0 || scored.length === 1) { return scored[0].node; }
     return null;
@@ -1726,18 +1736,26 @@ export class GraphDB {
     this.prepareWrite();
     this.db.run('BEGIN');
     try {
-      const fileId = this.fileIdFor(lines[0].filePath, true)!;
       const lineStmt = this.db.prepare(`
         INSERT OR IGNORE INTO file_lines (file_id, line, raw_text, token_type)
         VALUES (?, ?, ?, ?)
       `);
+      // A batch can span several files, so resolve a file id per file rather
+      // than once from the first entry (BUG #31).
+      const fileIds = new Map<string, number>();
       for (const line of lines) {
+        let fileId = fileIds.get(line.filePath);
+        if (fileId === undefined) {
+          fileId = this.fileIdFor(line.filePath, true)!;
+          fileIds.set(line.filePath, fileId);
+        }
         lineStmt.run([fileId, line.line, line.rawText, line.tokenType]);
       }
       lineStmt.free();
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }

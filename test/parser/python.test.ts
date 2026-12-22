@@ -2,6 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { ParsedFile } from '../../src/types';
 import { ParserFixture, find, get, namesOf, callsFrom, refsOf } from './fixtures';
+import { TestWorkspace } from '../helpers';
 
 // Python goes through tree-sitter for declarations, imports and calls, but its
 // undefinedRefs come from the regex scan, which only looks at identifiers
@@ -116,6 +117,21 @@ describe('Python declarations and imports', () => {
   it('records attribute calls such as obj.method()', () => {
     const calls = callsFrom(parsed, 'helper');
     assert.ok(calls.includes('value.strip'));
+    const strip = parsed.callRefs.find(c => c.symbolName === 'strip');
+    assert.equal(strip?.qualifier, 'value');
+  });
+
+  it('links an attribute call to the method in another file', async () => {
+    const ws = new TestWorkspace();
+    try {
+      ws.write('repo.py', 'class Repo:\n    def get(self, key):\n        return key\n');
+      ws.write('svc.py', 'from repo import Repo\n\nclass Service:\n    def load(self, k):\n        return self.repo.get(k)\n');
+      await ws.open();
+      await ws.scan();
+      assert.deepEqual(ws.callsFrom('load', 'svc.py'), ['get@repo.py']);
+    } finally {
+      ws.close();
+    }
   });
 });
 
