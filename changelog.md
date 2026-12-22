@@ -28,10 +28,11 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 - **Files in the agent context are grouped by what they are, not by the folders above the project.** A project stored under `…/lib/app` no longer has every file listed under Utility / helpers, `*.test.*` files are listed under Tests wherever they live, and a category with four or more files is listed once instead of twice (#23, thanks @juanjopolo25 in #80).
 - **Go files now keep their imports, types, variables and constants.** Imported packages such as `fmt` and `strings` had no name and were reported as undefined, and `type`, `var` and `const` declarations never appeared in the graph. Aliased imports keep their package name, and grouped `import (…)`, `type (…)`, `var (…)` and `const (…)` blocks list every symbol they declare (#38, thanks @juanjopolo25 in #81).
 - **Duplicate-symbol warnings now give the same advice for every copy, with a short workspace-relative path.** When a symbol existed in several files, each copy's warning told the agent to use that same copy, and on Windows the warning printed the full absolute path. All copies now point to one recommended file, chosen as the exported copy the project already calls (#22, thanks @juanjopolo25 in #82).
+- **The Changelog tab shows a clean list of releases.** It no longer starts with an empty "Unreleased" heading, and each release carries the day it was published; 0.4.0 said 2026-11-07 but came out on 2026-11-10.
 
 ---
 
-## [0.4.0] - 2026-11-07
+## [0.4.0] - 2026-11-10
 
 ### Fixed
 - **CommonJS `require()` is understood as an import** (#8, thanks @Sebxxs004 in #9). `const { dbAll } = require('./db')`, `const db = require('./db')` and renamed forms like `const { dbAll: myDb } = require('./db')` no longer cause false "undefined" warnings on the functions that use them, calls link to the required file even when another file has a function with the same name, and CommonJS files now show which files they import. Nodes named after the pattern (`{ dbAll, dbGet }`) are gone.
