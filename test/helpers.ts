@@ -9,7 +9,7 @@ import { GraphNode } from '../src/types';
 
 export const SCAN_OPTIONS: ScanOptions = {
   excludePatterns: [],
-  supportedExtensions: ['.js', '.mjs', '.ts', '.tsx', '.py'],
+  supportedExtensions: ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.py'],
 };
 
 // A throwaway workspace on disk, indexed through the same scanner the

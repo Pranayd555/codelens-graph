@@ -805,7 +805,7 @@ function getConfig() {
     includeFolders:         normalizeFolders(cfg.get<string[]>('includeFolders', [])),
     largeWorkspaceThreshold: cfg.get<number>('largeWorkspaceThreshold', 5000),
     supportedExtensions:    cfg.get<string[]>('supportedExtensions',
-      ['.ts','.tsx','.js','.jsx','.mjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt']),
+      ['.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt']),
   };
 }
 

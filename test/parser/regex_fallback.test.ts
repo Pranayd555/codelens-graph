@@ -70,9 +70,30 @@ public:
     assert.deepEqual(namesOf(cc, 'class'), ['A']);
   });
 
-  it('does not turn an indented call statement into a method declaration', { todo: 'BUG #44: the indented-method regex matches call statements like `  render();` / `start()` (astParser.ts:1265)' }, async () => {
-    const p = await fx.parse('call.cpp', 'class W {\n  void draw() {\n    render();\n  }\n};\n');
+  it('does not turn an indented call statement into a method declaration', async () => {
+    const p = await fx.parse('call.cpp', 'class W {\n  draw() {\n    render();\n    start()\n  }\n};\n');
     assert.equal(find(p, 'render'), undefined);
+    assert.equal(find(p, 'start'), undefined);
+    assert.equal(get(p, 'draw').type, 'method');
+
+    const rb = await fx.parse('call.rb', 'class Greeter\n  def greet(name)\n    helper()\n  end\nend\n');
+    assert.equal(find(rb, 'helper'), undefined);
+    assert.equal(get(rb, 'greet').type, 'method');
+  });
+
+  it('keeps declarations named like keywords or test hooks, but not calls with a trailing block', async () => {
+    const swift = await fx.parse('Spec.swift', 'class CalcSpec: QuickSpec {\n  override func setUp() {\n  }\n  override func spec() {\n    describe("add") {\n      it("sums") {\n      }\n    }\n  }\n}\n');
+    assert.deepEqual(namesOf(swift, 'method'), ['setUp', 'spec']);
+
+    const kt = await fx.parse('Spec.kt', 'class CalcSpec : FunSpec({\n    test("adds") {\n    }\n})\nclass Test {\n    fun setup() {\n    }\n}\n// base class for tests\n');
+    assert.deepEqual(namesOf(kt, 'method'), ['setup']);
+    assert.deepEqual(namesOf(kt, 'class'), ['CalcSpec', 'Test']);
+
+    const rb = await fx.parse('repo.rb', 'class Repo\n  def self.new(x)\n  end\n  def setup\n  end\nend\n');
+    assert.deepEqual(namesOf(rb, 'method'), ['new', 'setup']);
+
+    const php = await fx.parse('Repo.php', '<?php\nclass Repo {\n  public function delete($id) {\n  }\n}\n');
+    assert.deepEqual(namesOf(php, 'function'), ['delete']);
   });
 
   it('C (.c and .h): file node, language c', async () => {

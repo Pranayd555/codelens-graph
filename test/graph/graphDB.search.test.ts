@@ -232,9 +232,7 @@ describe('GraphDB text lines', () => {
     }
   });
 
-  it('addTextEntries keeps entries from different files apart', {
-    todo: 'BUG #31: addFileLines stores every line under lines[0].filePath, so a multi-file batch is attributed to the first file',
-  }, async () => {
+  it('addTextEntries keeps entries from different files apart', async () => {
     const fx2 = new GraphFixture();
     try {
       const db2 = await fx2.open();
@@ -247,6 +245,65 @@ describe('GraphDB text lines', () => {
       assert.deepEqual(
         db2.getTextEntriesByWord('shared', true).map(e => [e.filePath, e.rawText]).sort(),
         [[f1, 'shared alpha'], [f2, 'shared beta']]
+      );
+    } finally {
+      fx2.close();
+    }
+  });
+});
+
+describe('addFileLines multi-file batches', () => {
+  it('indexes every file in a two-file batch', async () => {
+    const fx2 = new GraphFixture();
+    try {
+      const db2 = await fx2.open();
+      const first = fx2.path('alpha.ts');
+      const second = fx2.path('beta.ts');
+      db2.addFileLines([
+        { filePath: first, line: 1, rawText: 'const alpha = 1;', tokenType: 'unknown' },
+        { filePath: second, line: 2, rawText: 'const beta = 2;', tokenType: 'unknown' },
+      ]);
+      assert.deepEqual(db2.searchFileLines('alpha').map(r => [r.filePath, r.line]), [[first, 1]]);
+      assert.deepEqual(db2.searchFileLines('beta').map(r => [r.filePath, r.line]), [[second, 2]]);
+    } finally {
+      fx2.close();
+    }
+  });
+
+  it('leaves a single-file batch unchanged', async () => {
+    const fx2 = new GraphFixture();
+    try {
+      const db2 = await fx2.open();
+      const only = fx2.path('solo.ts');
+      db2.addFileLines([
+        { filePath: only, line: 1, rawText: 'const soloOne = 1;', tokenType: 'unknown' },
+        { filePath: only, line: 2, rawText: 'const soloTwo = 2;', tokenType: 'unknown' },
+      ]);
+      assert.deepEqual(
+        db2.searchFileLines('solo').map(r => [r.filePath, r.line]),
+        [[only, 1], [only, 2]]
+      );
+    } finally {
+      fx2.close();
+    }
+  });
+
+  it('keeps each file\'s own line numbers when the batch files have different line counts', async () => {
+    const fx2 = new GraphFixture();
+    try {
+      const db2 = await fx2.open();
+      const short = fx2.path('short.ts');
+      const long = fx2.path('long.ts');
+      db2.addFileLines([
+        { filePath: short, line: 1, rawText: 'short one', tokenType: 'unknown' },
+        { filePath: long,  line: 1, rawText: 'long one', tokenType: 'unknown' },
+        { filePath: long,  line: 2, rawText: 'long two', tokenType: 'unknown' },
+        { filePath: long,  line: 3, rawText: 'long three', tokenType: 'unknown' },
+      ]);
+      assert.deepEqual(db2.searchFileLines('short').map(r => [r.filePath, r.line]), [[short, 1]]);
+      assert.deepEqual(
+        db2.searchFileLines('long').map(r => [r.filePath, r.line]),
+        [[long, 1], [long, 2], [long, 3]]
       );
     } finally {
       fx2.close();
