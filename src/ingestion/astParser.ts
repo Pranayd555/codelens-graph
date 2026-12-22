@@ -13,7 +13,9 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // indented call statements as methods (#44).
 // 5: Go import names, imported packages in scope, and type/var/const
 // declarations, including grouped blocks (#38); declarations named like
-// keywords or test hooks are kept (#40).
+// keywords or test hooks are kept (#40); Python typed/splat params, module and
+// class variables, attribute calls, builtins, first-assignment locals, `#`
+// comments and `//` floor division (#37).
 export const PARSER_VERSION = '5';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
