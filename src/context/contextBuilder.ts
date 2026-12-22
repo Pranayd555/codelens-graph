@@ -33,7 +33,7 @@ function extractKeywords(text: string): string[] {
 
 export class ContextBuilder {
   private snippets    = new SnippetExtractor(() => this.db.getWorkspaceRoot());
-  private classifier  = new FileClassifier();
+  private classifier  = new FileClassifier(() => this.db.getWorkspaceRoot());
 
   constructor(private db: GraphDB) {}
 
@@ -66,31 +66,83 @@ export class ContextBuilder {
     });
 
     const scored           = this.scoreNodes(filteredNodes, keywords, taskDescription);
-    const { trimmedNodes, trimmedEdges } = this.trimToBudget(scored, edges, maxTokenBudget);
+    const ranked           = scored.map(s => s.node);
+    const existingFiles    = this.db.getAllFiles(scope);
+    const generatedAt      = Date.now();
 
-    // ── IMPROVEMENT 3: rich warnings with exact location + snippet ────────────
-    const warnings   = this.generateWarnings(trimmedNodes, taskDescription, scope);
-
-    // ── IMPROVEMENT 4: category hints so agent finds files without grep ───────
-    const existingFiles   = this.db.getAllFiles(scope);
-
-    // ── IMPROVEMENT 1+2: diagnoses include import path + undefined refs ───────
-    const diagnoses  = this.buildDiagnoses(trimmedNodes, taskDescription);
-
-    const context: AgentContext = {
-      taskDescription,
-      entryPoints: entryIds.slice(0, 10),
-      subgraph: { nodes: trimmedNodes, edges: trimmedEdges },
-      existingFiles,
-      warnings,
-      diagnoses,
-      tokenEstimate: 0,
-      generatedAt: Date.now(),
-      depVisibility,
+    // The budget covers the rendered text, so candidates are measured by
+    // rendering them. One token is kept for the estimate printed in the header.
+    const measure = (ctx: AgentContext) => estimateTokens(this.buildSystemPromptInjection(ctx, mode));
+    const fits    = (ctx: AgentContext) => measure(ctx) < maxTokenBudget;
+    // Each symbol is looked up once, however many candidates include it.
+    const diagnosed = new Map<string, Diagnosis[]>();
+    const diagnose  = (node: GraphNode): Diagnosis[] => {
+      let found = diagnosed.get(node.id);
+      if (!found) { diagnosed.set(node.id, found = this.buildDiagnoses([node], taskDescription)); }
+      return found;
+    };
+    const withTop = (count: number): AgentContext => {
+      const top = ranked.slice(0, count);
+      const ids = new Set(top.map(n => n.id));
+      return {
+        taskDescription,
+        entryPoints: entryIds.slice(0, 10),
+        subgraph: { nodes: top, edges: edges.filter(e => ids.has(e.fromId) && ids.has(e.toId)) },
+        existingFiles,
+        warnings: [],
+        // ── IMPROVEMENT 1+2: diagnoses include import path + undefined refs ───
+        diagnoses: top.flatMap(diagnose),
+        tokenEstimate: 0,
+        generatedAt,
+        depVisibility,
+        omitted: { fileMap: true, fileList: true },
+      };
     };
 
-    context.tokenEstimate = estimateTokens(this.buildSystemPromptInjection(context, mode));
+    // Symbols come first: as many of the best ranked as fit, with the problems
+    // found in them. Whatever is left goes to the warnings (which mostly repeat
+    // what a symbol's own entry says) and then to the file overviews.
+    let context = this.largestThatFits(ranked.length, withTop, fits);
+    // ── IMPROVEMENT 3: rich warnings with exact location + snippet ────────────
+    for (const warning of [
+      ...this.symbolWarnings(context.subgraph.nodes, taskDescription),
+      ...this.fileWarnings(keywords, scope),
+    ]) {
+      const next = { ...context, warnings: [...context.warnings, warning] };
+      if (!fits(next)) { break; }
+      context = next;
+    }
+    // ── IMPROVEMENT 4: category hints so agent finds files without grep ───────
+    for (const part of ['fileMap', 'fileList'] as const) {
+      const next = { ...context, omitted: { ...context.omitted, [part]: false } };
+      if (fits(next)) { context = next; }
+    }
+
+    context.tokenEstimate = measure(context);
     return context;
+  }
+
+  // The context with the most symbols that still fits. Doubles the count until
+  // it no longer fits, then bisects, so a huge neighbourhood is never rendered.
+  private largestThatFits(
+    total: number,
+    withTop: (count: number) => AgentContext,
+    fits: (ctx: AgentContext) => boolean,
+  ): AgentContext {
+    let best = withTop(0);
+    let low  = 0;
+    let high = total + 1; // the smallest count known not to fit
+    for (let count = Math.min(8, total); count > low && count < high;) {
+      const candidate = withTop(count);
+      if (fits(candidate)) {
+        best = candidate;
+        low  = count;
+      } else {
+        high = count;
+      }
+      count = high > total ? Math.min(low * 2, total) : Math.floor((low + high) / 2);
+    }
+    return best;
   }
 
   // ── Entry point discovery ─────────────────────────────────────────────────
@@ -135,38 +187,12 @@ export class ContextBuilder {
     }).sort((a, b) => b.score - a.score);
   }
 
-  // ── Token budget trimming ─────────────────────────────────────────────────
-
-  private trimToBudget(
-    scored: Array<{ node: GraphNode; score: number }>,
-    edges: GraphEdge[],
-    budget: number
-  ): { trimmedNodes: GraphNode[]; trimmedEdges: GraphEdge[] } {
-    const trimmedNodes: GraphNode[] = [];
-    const includedIds  = new Set<string>();
-    let   tokenCount   = 0;
-
-    for (const { node } of scored) {
-      const cost = estimateTokens(this.serializeNodeCompact(node));
-      if (tokenCount + cost > budget) { break; }
-      trimmedNodes.push(node);
-      includedIds.add(node.id);
-      tokenCount += cost;
-    }
-
-    return {
-      trimmedNodes,
-      trimmedEdges: edges.filter(e => includedIds.has(e.fromId) && includedIds.has(e.toId)),
-    };
-  }
-
   // ── IMPROVEMENT 3: Warnings with exact context ────────────────────────────
   // Now includes: exact file:line, the signature, and which callers use it.
 
-  private generateWarnings(nodes: GraphNode[], task: string, scope: 'workspace' | 'deps' | 'all' = 'workspace'): string[] {
+  private symbolWarnings(nodes: GraphNode[], task: string): string[] {
     const warnings: string[] = [];
     const taskL    = task.toLowerCase();
-    const keywords = extractKeywords(task);
 
     for (const node of nodes) {
       if (node.type === 'file' || node.type === 'import') { continue; }
@@ -196,7 +222,12 @@ export class ContextBuilder {
       }
     }
 
-    // File-level warnings with category context
+    return [...new Set(warnings)];
+  }
+
+  // Files whose name matches the task, with their category.
+  private fileWarnings(keywords: string[], scope: 'workspace' | 'deps' | 'all'): string[] {
+    const warnings: string[] = [];
     const allFiles = this.db.getAllFiles(scope);
     for (const fp of allFiles) {
       const basename = path.basename(fp).toLowerCase();
@@ -250,12 +281,15 @@ export class ContextBuilder {
       // in multiple files (common copy-paste problem)
       const taskL = task.toLowerCase();
       if (taskL.includes(node.name.toLowerCase()) && node.type !== 'file') {
-        const duplicates = this.db.searchNodes(node.name, 5)
+        // A bounded but generous lookup: the canonical copy must be the same
+        // for every warning, so all copies have to be visible at once.
+        const duplicates = this.db.searchNodes(node.name, 50)
           .filter(n => n.name === node.name && n.id !== node.id && n.type === node.type);
 
         if (duplicates.length > 0) {
+          const canonical = this.pickCanonicalCopy([node, ...duplicates]);
           const locations = duplicates
-            .map(d => `${d.filePath.split('/').slice(-2).join('/')}:${d.line}`)
+            .map(d => `${this.shortPath(d.filePath)}:${d.line}`)
             .join(', ');
 
           diagnoses.push({
@@ -265,13 +299,50 @@ export class ContextBuilder {
             filePath:   node.filePath,
             line:       node.line,
             symbol:     node.name,
-            suggestion: `Use the existing one at ${node.filePath}:${node.line} — do not create another`,
+            suggestion: `Use the existing one at ${this.shortPath(canonical.filePath)}:${canonical.line} — do not create another`,
           });
         }
       }
     }
 
     return diagnoses;
+  }
+
+  // Every copy of a duplicated symbol must point at the same file, otherwise
+  // each one tells the agent to use itself. Prefer the exported copy (the one
+  // callers can import), then the copy the graph already calls, then the
+  // shallowest path, then alphabetical order.
+  private pickCanonicalCopy(copies: GraphNode[]): GraphNode {
+    const root = this.db.getWorkspaceRoot();
+    const rel = (n: GraphNode) => this.relativePath(n.filePath, root);
+    const ranked = copies.map(node => ({
+      node,
+      exported: node.modifiers?.includes('export') ? 0 : 1,
+      callers:  this.db.getEdgesTo(node.id, 'calls').length,
+    }));
+    ranked.sort((a, b) =>
+      a.exported - b.exported
+      || b.callers - a.callers
+      || rel(a.node).split('/').length - rel(b.node).split('/').length
+      || rel(a.node).localeCompare(rel(b.node))
+      || a.node.line - b.node.line
+    );
+    return ranked[0].node;
+  }
+
+  // Workspace-relative, forward slashes, last two segments: the same shape the
+  // warnings use, and never an absolute Windows path.
+  private shortPath(filePath: string): string {
+    return this.relativePath(filePath, this.db.getWorkspaceRoot())
+      .split('/')
+      .filter(Boolean)
+      .slice(-2)
+      .join('/');
+  }
+
+  private relativePath(filePath: string, root: string | null): string {
+    const rel = root ? path.relative(root, filePath) : filePath;
+    return rel.replace(/\\/g, '/');
   }
 
   // ── IMPROVEMENT 1: System prompt injection with snippets + relations ──────
@@ -286,7 +357,7 @@ export class ContextBuilder {
 
     // ── IMPROVEMENT 4: Category-based file map at the top ─────────────────
     const keywords     = extractKeywords(context.taskDescription);
-    const categoryHint = this.classifier.buildCategoryHint(context.existingFiles, keywords);
+    const categoryHint = context.omitted?.fileMap ? '' : this.classifier.buildCategoryHint(context.existingFiles, keywords);
     if (categoryHint) {
       lines.push('### File map (by category):');
       lines.push(categoryHint);
@@ -408,6 +479,7 @@ export class ContextBuilder {
     }
 
     // ── All files (compact, categorised) ─────────────────────────────────
+    if (context.omitted?.fileList) { return lines.join('\n'); }
     lines.push('### All workspace files:');
     const groups = this.classifier.groupFiles(context.existingFiles);
     for (const [label, files] of groups) {
@@ -418,19 +490,6 @@ export class ContextBuilder {
     }
 
     return lines.join('\n');
-  }
-
-  // ── Compact node serializer (for token budget counting) ───────────────────
-
-  private serializeNodeCompact(node: GraphNode): string {
-    const compact: Record<string, unknown> = {
-      name: node.name, type: node.type, file: node.filePath, line: node.line,
-    };
-    if (node.signature)        { compact['sig']     = node.signature.slice(0, 100); }
-    if (node.returnType)       { compact['returns'] = node.returnType; }
-    if (node.params?.length)   { compact['params']  = node.params.map(p => `${p.name}:${p.type ?? '?'}`); }
-    if (node.undefinedRefs?.length) { compact['undefs'] = node.undefinedRefs; }
-    return JSON.stringify(compact);
   }
 
   // Keep for backward compat (used by extension.ts showContext command)

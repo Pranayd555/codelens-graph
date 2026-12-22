@@ -17,6 +17,7 @@ class Repo {
     this.write('package.json', '{\n  "name": "codelens-graph",\n  "version": "0.3.1",\n  "main": "./dist/extension.js"\n}\n');
     this.write('package-lock.json', JSON.stringify({ name: 'codelens-graph', version: '0.3.1', lockfileVersion: 3, packages: { '': { name: 'codelens-graph', version: '0.3.1' } } }, null, 2) + '\n');
     this.write('README.md', 'code --install-extension codelens-graph-0.3.1.vsix\n');
+    this.write('.github/ISSUE_TEMPLATE/bug_report.yml', 'id: version\nplaceholder: "0.3.1"\n');
     this.write('changelog.md', '# Changelog\n\n---\n\n## [Unreleased]\n\n---\n\n## [0.3.1] - 2026-10-06\n\n### Changed\n- Old notes.\n\n---\n');
     this.write('src/a.ts', 'export const a = 1;\n');
     this.git('init', '-q', '-b', 'dev');
@@ -68,6 +69,7 @@ describe('release:prepare', () => {
     const lock = JSON.parse(repo.read('package-lock.json'));
     assert.deepEqual([lock.version, lock.packages[''].version], ['0.4.0', '0.4.0']);
     assert.equal(repo.read('README.md'), 'code --install-extension codelens-graph-0.4.0.vsix\n');
+    assert.equal(repo.read('.github/ISSUE_TEMPLATE/bug_report.yml'), 'id: version\nplaceholder: "0.4.0"\n');
 
     const notes = repo.run('release-notes.js', ['0.4.0']);
     assert.equal(notes.out, '### Fixed\n- A fix users notice.\n');
@@ -92,6 +94,51 @@ describe('release:prepare', () => {
     repo.write('changelog.md', repo.read('changelog.md').replace('## [Unreleased]\r\n', '## [Unreleased]\r\n\r\n- Note.\r\n'));
     assert.equal(repo.run('prepare-release.js', ['0.4.0']).code, 0);
     assert.ok(!/[^\r]\n/.test(repo.read('changelog.md')), 'all line breaks are CRLF');
+  });
+});
+
+describe('finalize-changelog (Release workflow)', () => {
+  let repo: Repo;
+  beforeEach(() => {
+    repo = new Repo();
+    repo.addUnreleasedNote('A fix users notice.');
+    assert.equal(repo.run('prepare-release.js', ['0.4.0']).code, 0);
+  });
+  afterEach(() => repo.cleanup());
+
+  it('drops the empty Unreleased section and dates the release, leaving the rest alone', () => {
+    const res = repo.run('finalize-changelog.js', ['0.4.0', '2030-01-02']);
+    assert.equal(res.code, 0, res.out);
+    assert.equal(repo.read('changelog.md'),
+      '# Changelog\n\n---\n\n## [0.4.0] - 2030-01-02\n\n### Fixed\n- A fix users notice.\n\n---\n\n## [0.3.1] - 2026-10-06\n\n### Changed\n- Old notes.\n\n---\n');
+  });
+
+  it('uses today (UTC) by default, and can run twice', () => {
+    const before = new Date().toISOString().slice(0, 10);
+    assert.equal(repo.run('finalize-changelog.js', ['v0.4.0']).code, 0);
+    assert.equal(repo.run('finalize-changelog.js', ['v0.4.0']).code, 0);
+    const after = new Date().toISOString().slice(0, 10);
+    const date = /## \[0\.4\.0\] - (\S+)/.exec(repo.read('changelog.md'))![1];
+    assert.ok([before, after].includes(date), date);
+  });
+
+  it('keeps CRLF line endings', () => {
+    repo.write('changelog.md', repo.read('changelog.md').replace(/\n/g, '\r\n'));
+    assert.equal(repo.run('finalize-changelog.js', ['0.4.0']).code, 0);
+    assert.ok(!/[^\r]\n/.test(repo.read('changelog.md')), 'all line breaks are CRLF');
+  });
+
+  it('refuses leftover Unreleased notes, a missing version, or bad arguments, without writing', () => {
+    const original = repo.read('changelog.md');
+    assert.match(repo.run('finalize-changelog.js', ['0.5.0']).out, /no "## \[0\.5\.0\]" section/);
+    assert.match(repo.run('finalize-changelog.js', []).out, /Usage/);
+    assert.match(repo.run('finalize-changelog.js', ['0.4.0', 'today']).out, /Usage/);
+    assert.equal(repo.read('changelog.md'), original);
+    repo.addUnreleasedNote('Forgotten.');
+    const res = repo.run('finalize-changelog.js', ['0.4.0']);
+    assert.equal(res.code, 1);
+    assert.match(res.out, /still has notes under "## \[Unreleased\]"/);
+    assert.match(repo.read('changelog.md'), /Forgotten/);
   });
 });
 
@@ -133,6 +180,25 @@ describe('Changelog check for pull requests', () => {
       repo.write('package.json', repo.read('package.json').replace('"main"', '"dependencies": { "zod": "4" },\n  "main"'));
       repo.commit('runtime dep');
       assert.equal(repo.check('dev').code, 1, 'dependencies ship');
+    });
+
+    it('compares with where the branch started, not dev\'s tip, once a release has emptied Unreleased', () => {
+      // dev has notes; a contributor branches off and changes code without a note.
+      repo.addUnreleasedNote('Earlier fix.');
+      repo.commit('notes on dev');
+      repo.git('update-ref', 'refs/remotes/origin/dev', 'HEAD');
+      repo.git('checkout', '-q', '-b', 'contrib');
+      repo.write('src/a.ts', 'export const a = 2;\n');
+      repo.commit('change without a note');
+      // Meanwhile dev is released: its Unreleased section is now empty.
+      repo.git('checkout', '-q', 'dev');
+      assert.equal(repo.run('prepare-release.js', ['0.4.0']).code, 0);
+      repo.commit('Release 0.4.0');
+      repo.git('update-ref', 'refs/remotes/origin/dev', 'HEAD');
+      repo.git('checkout', '-q', 'contrib');
+      const res = repo.check('dev');
+      assert.equal(res.code, 1, res.out);
+      assert.match(res.out, /adds nothing under "## \[Unreleased\]"/);
     });
 
     it('is skipped for Dependabot and for the skip-changelog label', () => {

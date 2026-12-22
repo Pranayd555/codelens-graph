@@ -29,7 +29,7 @@ body:
     attributes:
       label: CodeLens Graph version
       description: Extensions view → CodeLens Graph.
-      placeholder: "0.3.1"
+      placeholder: "0.5.0"
     validations:
       required: true
   - type: dropdown

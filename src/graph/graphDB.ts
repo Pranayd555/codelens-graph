@@ -149,7 +149,7 @@ export interface FileLine {
 
 // ─── Relationship resolution helpers ─────────────────────────────────────────
 
-const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
+const IMPORT_EXTENSIONS = ['.ts','.tsx','.js','.jsx','.mjs','.cjs','.py','.go','.rs','.java','.cs','.cpp','.c','.rb','.php','.swift','.kt'];
 
 // A full resolve can take seconds on large workspaces; it commits and hands
 // the shared extension-host thread back this often.
@@ -218,6 +218,12 @@ function importBasesFor(filePath: string): string[] {
   }
   if (path.basename(filePath) === '__init__.py') { bases.push(path.dirname(filePath)); }
   return bases;
+}
+
+// Escapes the LIKE wildcards (% and _) and the escape character itself, for
+// use with ESCAPE '\'. One pass, so a backslash is never escaped twice.
+function escapeLike(text: string): string {
+  return text.replace(/[\\%_]/g, '\\$&');
 }
 
 function pathKey(p: string): string {
@@ -614,7 +620,9 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
-      this.recentNids.clear();
+      // The rollback undoes any files row created in this batch; the id it was
+      // cached under must go too, or later writes attach nodes to a missing row.
+      this.clearCaches();
       throw e;
     }
   }
@@ -735,8 +743,8 @@ export class GraphDB {
     const conditions: string[] = [];
     const bindParams: any[] = [];
     for (const token of tokens) {
-      conditions.push('(lower(n.name) LIKE lower(?) OR lower(n.signature) LIKE lower(?) OR lower(n.doc_comment) LIKE lower(?))');
-      const likeParam = `%${token}%`;
+      conditions.push(`(lower(n.name) LIKE lower(?) ESCAPE '\\' OR lower(n.signature) LIKE lower(?) ESCAPE '\\' OR lower(n.doc_comment) LIKE lower(?) ESCAPE '\\')`);
+      const likeParam = `%${escapeLike(token)}%`;
       bindParams.push(likeParam, likeParam, likeParam);
     }
 
@@ -744,10 +752,10 @@ export class GraphDB {
     const orderSql = `
       ORDER BY
         CASE WHEN lower(n.name) = lower(?) THEN 0
-             WHEN lower(n.name) LIKE lower(?) THEN 1
+             WHEN lower(n.name) LIKE lower(?) ESCAPE '\\' THEN 1
              ELSE 2 END, n.name, n.nid
     `;
-    bindParams.push(tokens[0], `${tokens[0]}%`);
+    bindParams.push(tokens[0], `${escapeLike(tokens[0])}%`);
 
     // The config-file filter below runs in JS, so the limit is applied after
     // it — otherwise config files could use up the limit and hide symbols.
@@ -779,8 +787,8 @@ export class GraphDB {
       p.name, p.declaredRange, p.kind, JSON.stringify(p.declaredIn.map(rel)), p.installed ? 1 : 0,
       p.version, rel(p.dir), rel(p.types), rel(p.main), rel(p.readme),
     ]);
-    const current = this.db.exec('SELECT name, declared_range, kind, declared_in, installed, version, dir, types, main, readme FROM packages ORDER BY name')[0]?.values ?? [];
-    if (JSON.stringify(current) === JSON.stringify([...rows].sort((a, b) => String(a[0]).localeCompare(String(b[0]))))) {
+    const current = this.db.exec('SELECT name, declared_range, kind, declared_in, installed, version, dir, types, main, readme FROM packages')[0]?.values ?? [];
+    if (this.samePackages(current, rows)) {
       return false;
     }
 
@@ -795,6 +803,23 @@ export class GraphDB {
     } catch (e) {
       this.db.run('ROLLBACK');
       throw e;
+    }
+    return true;
+  }
+
+  // Package identity is the name; the rest of the row is its content. Answering
+  // "did the content change" with name → row maps keeps the comparison free of
+  // any sort order: SQLite's ORDER BY name is binary, JS localeCompare is not,
+  // and the two disagree for names like "JSONStream" and "axios".
+  private samePackages(current: unknown[][], next: unknown[][]): boolean {
+    if (current.length !== next.length) { return false; }
+    const byName = (rows: unknown[][]) =>
+      new Map(rows.map(row => [String(row[0]), JSON.stringify(row.slice(1))]));
+    const stored = byName(current);
+    const incoming = byName(next);
+    if (stored.size !== incoming.size) { return false; }
+    for (const [name, content] of incoming) {
+      if (stored.get(name) !== content) { return false; }
     }
     return true;
   }
@@ -1111,6 +1136,45 @@ export class GraphDB {
     return { nodes: resultNodes, edges: resultEdges };
   }
 
+  // What may break when a symbol changes: its callers, their callers and so on,
+  // nearest first. Unlike bfsExpand this only walks towards dependents, so a
+  // symbol's own callees and the other symbols in its file are not included.
+  findDependents(id: string, depth: number): Array<{ node: GraphNode; hops: number }> {
+    this.refreshFromDiskIfChanged();
+    const seen = new Set([id]);
+    const found: Array<{ node: GraphNode; hops: number }> = [];
+    let frontier = [id];
+    for (let hops = 1; hops <= depth && frontier.length > 0; hops++) {
+      const next: string[] = [];
+      for (const current of frontier) {
+        for (const edge of this.getEdgesTo(current)) {
+          if (edge.type === 'contains' || edge.type === 'imports' || seen.has(edge.fromId)) { continue; }
+          seen.add(edge.fromId);
+          const node = this.getNode(edge.fromId);
+          if (node) { found.push({ node, hops }); next.push(edge.fromId); }
+        }
+      }
+      frontier = next;
+    }
+    return found;
+  }
+
+  // Files whose import of the symbol's file names the symbol.
+  findImporters(symbol: GraphNode): string[] {
+    const file = this.getEdgesTo(symbol.id, 'contains').map(e => this.getNode(e.fromId)).find(n => n?.type === 'file');
+    if (!file) { return []; }
+    const files = new Set<string>();
+    for (const edge of this.getEdgesTo(file.id, 'imports')) {
+      const source = edge.metadata?.source;
+      const imports = this.getEdgesFrom(edge.fromId, 'imports').map(e => this.getNode(e.toId));
+      const named = imports.some(n => n?.type === 'import' && n.name === source
+        && (n.signature ?? '').split(/[^\w$]+/).includes(symbol.name));
+      const importer = named ? this.getNode(edge.fromId) : null;
+      if (importer) { files.add(importer.filePath); }
+    }
+    return [...files].sort();
+  }
+
   // ── Snapshots ─────────────────────────────────────────────────────────────
 
   saveSnapshot(snapshot: GraphSnapshot): void {
@@ -1233,6 +1297,7 @@ export class GraphDB {
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }
@@ -1462,6 +1527,13 @@ export class GraphDB {
       if (node.type === 'function' || node.type === 'method') { score += 3; }
       return { node, score };
     }).sort((a, b) => b.score - a.score || a.node.filePath.localeCompare(b.node.filePath));
+
+    // A tie with no same-file (100) or imported (80) evidence says nothing about
+    // which definition the call means: two classes can each have a `header`
+    // method. Picking one by file path sends readers to unrelated code, so the
+    // call stays unlinked until something actually identifies the target.
+    const ambiguous = scored.length > 1 && scored[1].score === scored[0].score && scored[0].score < 80;
+    if (ambiguous) { return null; }
 
     if (scored[0].score > 0 || scored.length === 1) { return scored[0].node; }
     return null;
@@ -1703,18 +1775,26 @@ export class GraphDB {
     this.prepareWrite();
     this.db.run('BEGIN');
     try {
-      const fileId = this.fileIdFor(lines[0].filePath, true)!;
       const lineStmt = this.db.prepare(`
         INSERT OR IGNORE INTO file_lines (file_id, line, raw_text, token_type)
         VALUES (?, ?, ?, ?)
       `);
+      // A batch can span several files, so resolve a file id per file rather
+      // than once from the first entry (BUG #31).
+      const fileIds = new Map<string, number>();
       for (const line of lines) {
+        let fileId = fileIds.get(line.filePath);
+        if (fileId === undefined) {
+          fileId = this.fileIdFor(line.filePath, true)!;
+          fileIds.set(line.filePath, fileId);
+        }
         lineStmt.run([fileId, line.line, line.rawText, line.tokenType]);
       }
       lineStmt.free();
       this.db.run('COMMIT');
     } catch (e) {
       this.db.run('ROLLBACK');
+      this.clearCaches();
       throw e;
     }
   }
@@ -1753,8 +1833,8 @@ export class GraphDB {
     this.refreshFromDiskIfChanged();
     const stmt = this.db.prepare(`SELECT f.id, f.path, l.line, l.raw_text, l.token_type
                                   FROM file_lines l JOIN files f ON l.file_id = f.id
-                                  WHERE lower(l.raw_text) LIKE ?`);
-    stmt.bind([`%${word.toLowerCase()}%`]);
+                                  WHERE lower(l.raw_text) LIKE ? ESCAPE '\\'`);
+    stmt.bind([`%${escapeLike(word.toLowerCase())}%`]);
     const results: any[] = [];
     while (stmt.step()) {
       const [fileId, stored, line, rawText, tokenType] = stmt.get() as [number, string, number, string, string];
@@ -1803,8 +1883,8 @@ export class GraphDB {
     `;
     const params: any[] = [];
     if (!regex) {
-      sql += ' AND lower(l.raw_text) LIKE ?';
-      params.push(`%${normalizedQuery.toLowerCase()}%`);
+      sql += " AND lower(l.raw_text) LIKE ? ESCAPE '\\'";
+      params.push(`%${escapeLike(normalizedQuery.toLowerCase())}%`);
     }
 
     const stmt = this.db.prepare(sql);

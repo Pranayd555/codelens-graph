@@ -2,7 +2,10 @@ import * as path from 'path';
 
 // ─── Category definitions ─────────────────────────────────────────────────────
 // Each category has path patterns and name patterns.
-// A file matches a category if ANY pattern matches.
+// A file matches a category if ANY pattern matches, using its path inside the
+// workspace: folders above the workspace root never decide a file's category.
+
+const TEST_FILE_PATTERN = /\.test\.|\.spec\.|_test\.|_spec\./i;
 
 interface Category {
   label: string;
@@ -54,7 +57,7 @@ const CATEGORIES: Category[] = [
   {
     label: 'Tests',
     pathPatterns: [/\/tests?\//i, /\/__tests__\//i, /\/spec\//i, /\/e2e\//i],
-    namePatterns: [/\.test\.|\.spec\.|_test\.|_spec\./i],
+    namePatterns: [TEST_FILE_PATTERN],
   },
   {
     label: 'Scripts / CLI',
@@ -71,11 +74,17 @@ const CATEGORIES: Category[] = [
 // ─── FileClassifier ───────────────────────────────────────────────────────────
 
 export class FileClassifier {
+  // The root is stripped before matching so a folder above the workspace
+  // (…/lib/app) cannot decide the category of every file inside it.
+  constructor(private getWorkspaceRoot: () => string | null = () => null) {}
 
   // Assign a category label to a file path
   classify(filePath: string): string {
-    const normalized = filePath.replace(/\\/g, '/');
+    const normalized = this.workspaceRelative(filePath);
     const basename   = path.basename(normalized);
+
+    // A test file is a test wherever it lives; the suffix outranks its folder.
+    if (TEST_FILE_PATTERN.test(basename)) { return 'Tests'; }
 
     for (const cat of CATEGORIES) {
       if (cat.pathPatterns.some(p => p.test(normalized))) { return cat.label; }
@@ -83,6 +92,22 @@ export class FileClassifier {
     }
 
     return 'Other';
+  }
+
+  // Resolve a path against the workspace root so only the part the user sees
+  // decides the category. Paths outside the root are classified as given.
+  private workspaceRelative(filePath: string): string {
+    const normalized = filePath.replace(/\\/g, '/');
+    const root       = this.getWorkspaceRoot();
+    if (!root) { return normalized; }
+
+    const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!normalizedRoot) { return normalized; }
+
+    const fold = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p;
+    if (!fold(normalized).startsWith(fold(normalizedRoot) + '/')) { return normalized; }
+    // Keep a leading slash: the directory patterns match whole path segments.
+    return '/' + normalized.slice(normalizedRoot.length + 1);
   }
 
   // Group a list of file paths into a category map
@@ -106,6 +131,7 @@ export class FileClassifier {
     const groups   = this.groupFiles(filePaths);
     const taskText = taskKeywords.join(' ').toLowerCase();
     const lines: string[] = [];
+    const shownLabels = new Set<string>();
 
     for (const [label, files] of groups) {
       const labelL = label.toLowerCase();
@@ -119,14 +145,16 @@ export class FileClassifier {
       const shown = files.slice(0, 4).map(f => path.basename(f)).join(', ');
       const extra = files.length > 4 ? ` +${files.length - 4} more` : '';
       lines.push(`**${label}** (${files.length}): ${shown}${extra}`);
+      shownLabels.add(label);
     }
 
     // Always include at least 3 categories even if not matching
     if (lines.length < 3) {
       for (const [label, files] of groups) {
         if (lines.length >= 4) { break; }
-        const entry = `**${label}** (${files.length}): ${files.slice(0,3).map(f => path.basename(f)).join(', ')}`;
-        if (!lines.includes(entry)) { lines.push(entry); }
+        if (shownLabels.has(label)) { continue; }
+        lines.push(`**${label}** (${files.length}): ${files.slice(0,3).map(f => path.basename(f)).join(', ')}`);
+        shownLabels.add(label);
       }
     }
 

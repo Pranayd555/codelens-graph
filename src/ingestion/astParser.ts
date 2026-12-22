@@ -9,7 +9,14 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // every file once on the next scan, so existing users get the fix without a
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
-export const PARSER_VERSION = '3';
+// 4: non-ASCII parameter names (#43); the regex fallback no longer indexes
+// indented call statements as methods (#44).
+// 5: Go import names, imported packages in scope, and type/var/const
+// declarations, including grouped blocks (#38); declarations named like
+// keywords or test hooks are kept (#40); Python typed/splat params, module and
+// class variables, attribute calls, builtins, first-assignment locals, `#`
+// comments and `//` floor division (#37).
+export const PARSER_VERSION = '5';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
 
@@ -19,6 +26,7 @@ const EXTENSION_MAP: Record<string, { language: string; wasm: string }> = {
   '.js':   { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.jsx':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.mjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
+  '.cjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.py':   { language: 'python',     wasm: 'tree-sitter-python.wasm'     },
   '.go':   { language: 'go',         wasm: 'tree-sitter-go.wasm'         },
   '.rs':   { language: 'rust',       wasm: 'tree-sitter-rust.wasm'       },
@@ -411,8 +419,10 @@ export class TreeSitterParser {
       if (ourType === 'variable' && (this.isCommonJsRequire(tsNode) || this.declaresBoundFunction(tsNode))) { return; }
       const name = this.getNodeName(tsNode, query.nameField, content);
       if (!name || name === '__file__') { return; }
-      if (KEYWORDS.has(name.toLowerCase())) { return; }
-      if (TEST_HOOKS.has(name.toLowerCase())) { return; }
+      // No KEYWORDS/TEST_HOOKS filter on declarations: a reserved word can't be
+      // a declaration name, and test hooks are calls, not declarations, so this
+      // walk never sees `it('...', () => {})`. Filtering by name dropped real
+      // symbols like `delete()`, `setup()` and Rust `fn new` (#40).
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       fileDefinedSymbols.push(name);
     });
@@ -423,113 +433,113 @@ export class TreeSitterParser {
       const ourType = query.nodeTypes[tsNode.type];
       if (!ourType) { return; }
       if (ourType === 'variable' && (this.isCommonJsRequire(tsNode) || this.declaresBoundFunction(tsNode))) { return; }
-
-      // Get name
-      const name = this.getNodeName(tsNode, query.nameField, content);
-      if (!name || name === '__file__') { return; }
-      if (KEYWORDS.has(name.toLowerCase())) { return; }
-      if (TEST_HOOKS.has(name.toLowerCase())) { return; }
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(ourType)) { return; }
 
       // `const f = () => {}` is located and described by its whole declaration.
-      const bound    = this.boundFunction(tsNode);
-      const declNode = bound?.declaration ?? tsNode;
-      const nodeType = bound?.isClassField ? 'method' : ourType;
-      const line     = declNode.startPosition.row + 1;
-      const endLine  = declNode.endPosition.row + 1;
+      const bound = this.boundFunction(tsNode);
 
-      // Get params
-      let params = query.paramsField
-        ? this.extractParams(tsNode.childForFieldName?.(query.paramsField), content)
-        : undefined;
-      // `x => x + 1` has a single `parameter` instead of a parameter list.
-      if (!params && tsNode.type === 'arrow_function') {
-        const single = tsNode.childForFieldName?.('parameter');
-        if (single?.type === 'identifier') { params = [{ name: single.text.trim(), rest: false }]; }
-      }
+      for (const entry of this.declarationEntries(tsNode, query.nameField, content)) {
+        const name = entry.name;
+        if (name === '__file__') { continue; }
 
-      // Get return type
-      const returnType = query.returnField
-        ? tsNode.childForFieldName?.(query.returnField)?.text?.trim()
-        : undefined;
+        const declNode = bound?.declaration ?? entry.node;
+        const nodeType = bound?.isClassField ? 'method' : ourType;
+        const line     = declNode.startPosition.row + 1;
+        const endLine  = declNode.endPosition.row + 1;
 
-      // Get modifiers (export, async, public, etc.)
-      const modifiers = bound
-        ? [...new Set([...this.extractModifiers(declNode, content), ...this.extractModifiers(tsNode, content)])]
-        : this.extractModifiers(tsNode, content);
-
-      // Get docstring from preceding comment
-      const docComment = this.extractDocComment(declNode, lines);
-
-      // Scope analysis on function/method bodies
-      let undefinedRefs: string[] | undefined;
-      let localVars:     string[] | undefined;
-      let instantiates:  string[] | undefined;
-
-      if (ourType === 'function' || ourType === 'method') {
-        const bodyNode = (query.bodyField ? tsNode.childForFieldName?.(query.bodyField) : null) ?? tsNode;
-        const body = query.bodyField
-          ? tsNode.childForFieldName?.(query.bodyField)?.text ?? ''
-          : content.slice(tsNode.startIndex, tsNode.endIndex);
-
-        const parentVars = this.collectParentScopes(tsNode, language, content);
-
-        const scope = this.analyseScope(body, params ?? [], fileImportedNames, fileModuleLevelVars, language, fileDefinedSymbols, bodyNode, parentVars);
-        if (scope.undefinedRefs.length)  undefinedRefs = scope.undefinedRefs;
-        if (scope.localVars.length)      localVars     = scope.localVars;
-        if (scope.instantiates.length)   instantiates  = scope.instantiates;
-      }
-
-      // Track module-level vars for scope analysis
-      if (ourType === 'variable' && tsNode.startPosition.column === 0) {
-        fileModuleLevelVars.push(name);
-      }
-
-      const nodeId = makeNodeId(filePath, name, line);
-      const graphNode: GraphNode = {
-        id: nodeId, type: nodeType, name, filePath,
-        line, endLine, language,
-        signature:   content.slice(declNode.startIndex, declNode.startIndex + 200).split('\n')[0].trim(),
-        returnType,
-        params,
-        modifiers,
-        docComment,
-        undefinedRefs,
-        localVars,
-        instantiates,
-        hash:      contentHash(content.slice(tsNode.startIndex, tsNode.endIndex)),
-        updatedAt: now,
-      };
-
-      nodes.push(graphNode);
-      if (nodeType === 'function' || nodeType === 'method') { functionNodes.set(tsNode.id, graphNode); }
-      edges.push({
-        id: makeEdgeId(fileNode.id, 'contains', nodeId),
-        fromId: fileNode.id, toId: nodeId, type: 'contains',
-      });
-
-      // Emit undefined_ref edges
-      if (undefinedRefs) {
-        for (const ref of undefinedRefs) {
-          edges.push({
-            id: makeEdgeId(nodeId, 'undefined_ref', `${filePath}::${ref}::0`),
-            fromId: nodeId,
-            toId:   `${filePath}::${ref}::0`,
-            type:   'undefined_ref',
-            metadata: { symbolName: ref },
-          });
+        // Get params
+        let params = query.paramsField
+          ? this.extractParams(tsNode.childForFieldName?.(query.paramsField), content)
+          : undefined;
+        // `x => x + 1` has a single `parameter` instead of a parameter list.
+        if (!params && tsNode.type === 'arrow_function') {
+          const single = tsNode.childForFieldName?.('parameter');
+          if (single?.type === 'identifier') { params = [{ name: single.text.trim(), rest: false }]; }
         }
-      }
 
-      // Emit instantiates edges
-      if (instantiates) {
-        for (const cls of instantiates) {
-          edges.push({
-            id: makeEdgeId(nodeId, 'instantiates', `__class__::${cls}`),
-            fromId: nodeId, toId: `__class__::${cls}`,
-            type: 'instantiates', metadata: { className: cls },
-          });
+        // Get return type
+        const returnType = query.returnField
+          ? tsNode.childForFieldName?.(query.returnField)?.text?.trim()
+          : undefined;
+
+        // Get modifiers (export, async, public, etc.)
+        const modifiers = bound
+          ? [...new Set([...this.extractModifiers(declNode, content), ...this.extractModifiers(tsNode, content)])]
+          : this.extractModifiers(tsNode, content);
+
+        // Get docstring from preceding comment
+        const docComment = this.extractDocComment(declNode, lines);
+
+        // Scope analysis on function/method bodies
+        let undefinedRefs: string[] | undefined;
+        let localVars:     string[] | undefined;
+        let instantiates:  string[] | undefined;
+
+        if (ourType === 'function' || ourType === 'method') {
+          const bodyNode = (query.bodyField ? tsNode.childForFieldName?.(query.bodyField) : null) ?? tsNode;
+          const body = query.bodyField
+            ? tsNode.childForFieldName?.(query.bodyField)?.text ?? ''
+            : content.slice(tsNode.startIndex, tsNode.endIndex);
+
+          const parentVars = this.collectParentScopes(tsNode, language, content);
+
+          const scope = this.analyseScope(body, params ?? [], fileImportedNames, fileModuleLevelVars, language, fileDefinedSymbols, bodyNode, parentVars);
+          if (scope.undefinedRefs.length)  undefinedRefs = scope.undefinedRefs;
+          if (scope.localVars.length)      localVars     = scope.localVars;
+          if (scope.instantiates.length)   instantiates  = scope.instantiates;
+        }
+
+        // Track module-level vars for scope analysis
+        if (ourType === 'variable' && tsNode.startPosition.column === 0) {
+          fileModuleLevelVars.push(name);
+        }
+
+        const nodeId = makeNodeId(filePath, name, line);
+        const graphNode: GraphNode = {
+          id: nodeId, type: nodeType, name, filePath,
+          line, endLine, language,
+          signature:   content.slice(declNode.startIndex, declNode.startIndex + 200).split('\n')[0].trim(),
+          returnType,
+          params,
+          modifiers,
+          docComment,
+          undefinedRefs,
+          localVars,
+          instantiates,
+          hash:      contentHash(content.slice(entry.node.startIndex, entry.node.endIndex)),
+          updatedAt: now,
+        };
+
+        nodes.push(graphNode);
+        if (nodeType === 'function' || nodeType === 'method') { functionNodes.set(tsNode.id, graphNode); }
+        edges.push({
+          id: makeEdgeId(fileNode.id, 'contains', nodeId),
+          fromId: fileNode.id, toId: nodeId, type: 'contains',
+        });
+
+        // Emit undefined_ref edges
+        if (undefinedRefs) {
+          for (const ref of undefinedRefs) {
+            edges.push({
+              id: makeEdgeId(nodeId, 'undefined_ref', `${filePath}::${ref}::0`),
+              fromId: nodeId,
+              toId:   `${filePath}::${ref}::0`,
+              type:   'undefined_ref',
+              metadata: { symbolName: ref },
+            });
+          }
+        }
+
+        // Emit instantiates edges
+        if (instantiates) {
+          for (const cls of instantiates) {
+            edges.push({
+              id: makeEdgeId(nodeId, 'instantiates', `__class__::${cls}`),
+              fromId: nodeId, toId: `__class__::${cls}`,
+              type: 'instantiates', metadata: { className: cls },
+            });
+          }
         }
       }
     });
@@ -546,7 +556,7 @@ export class TreeSitterParser {
       if (!enclosing) { return; }
 
       const callTarget = tsNode.childForFieldName?.(query.callNamePath[0]);
-      const qualifier = callTarget?.type === 'member_expression'
+      const qualifier = callTarget?.type === 'member_expression' || callTarget?.type === 'attribute'
         ? callTarget.childForFieldName?.('object')?.text?.trim()
         : undefined;
       const line = tsNode.startPosition.row + 1;
@@ -615,6 +625,14 @@ export class TreeSitterParser {
     const bound = this.boundFunction(node);
     if (bound) { return bound.name; }
 
+    // Python `assignment`/`augmented_assignment` have no name field; the bound
+    // name is the `left` field. Attributes (`self.repo = ...`) and tuple
+    // patterns have no single name and are skipped.
+    if (node.type === 'assignment' || node.type === 'augmented_assignment') {
+      const left = node.childForFieldName?.('left');
+      return left?.type === 'identifier' ? left.text.trim() : null;
+    }
+
     // Try field name first
     const named = node.childForFieldName?.(field);
     if (named) { return named.text.trim(); }
@@ -638,6 +656,42 @@ export class TreeSitterParser {
     return null;
   }
 
+  // A declaration node and the names it binds. Go nests the declared names in
+  // specs (`var (…)`, `const (…)`, `type (…)`), and one spec can name several
+  // identifiers (`var a, b int`); every other language maps one node to one
+  // name. The spec is kept so line numbers and signatures stay on the actual
+  // declaration rather than on the block.
+  private declarationEntries(node: any, field: string, content: string): { name: string; node: any }[] {
+    if (node.type === 'var_declaration' || node.type === 'const_declaration' || node.type === 'type_declaration') {
+      const entries: { name: string; node: any }[] = [];
+      for (let i = 0; i < node.childCount; i++) {
+        const child = node.child(i);
+        if (child.type === 'var_spec' || child.type === 'const_spec'
+            || child.type === 'type_spec' || child.type === 'type_alias') {
+          for (const name of this.specNames(child)) { entries.push({ name, node: child }); }
+        }
+      }
+      return entries;
+    }
+
+    const name = this.getNodeName(node, field, content);
+    return name ? [{ name, node }] : [];
+  }
+
+  // Names bound by a single Go spec: the identifiers before its type or value.
+  private specNames(spec: any): string[] {
+    if (spec.type === 'type_spec' || spec.type === 'type_alias') {
+      const name = spec.childForFieldName?.('name')?.text?.trim();
+      return name ? [name] : [];
+    }
+    const names: string[] = [];
+    for (const child of spec.namedChildren ?? []) {
+      if (child.type !== 'identifier') { break; }
+      names.push(child.text.trim());
+    }
+    return names;
+  }
+
   private getCallName(node: any, pathFields: string[], _content: string): string | null {
     let current = node;
     for (const field of pathFields) {
@@ -647,6 +701,10 @@ export class TreeSitterParser {
     // Handle member expressions: obj.method → extract "method"
     if (current.type === 'member_expression') {
       return current.childForFieldName?.('property')?.text?.trim() ?? null;
+    }
+    // Python's equivalent: self.repo.get → "get"; the receiver is the qualifier.
+    if (current.type === 'attribute') {
+      return current.childForFieldName?.('attribute')?.text?.trim() ?? null;
     }
     if (current.type === 'identifier') { return current.text.trim(); }
     return null;
@@ -680,11 +738,33 @@ export class TreeSitterParser {
           names.push(n.text.split(' as ').pop()?.trim() ?? n.text.trim());
         }
       });
+    } else if (language === 'go') {
+      // `import str "strings"` binds `str`; a plain spec binds the last path
+      // segment. Dot and blank imports bind no name to qualify.
+      this.walkTree(node, (n: any) => {
+        if (n.type !== 'import_spec') { return; }
+        const alias = n.childForFieldName?.('name')?.text?.trim();
+        const pkg = n.childForFieldName?.('path')?.text?.replace(/["`]/g, '').trim();
+        if (alias && alias !== '_' && alias !== '.') { names.push(alias); }
+        else if (!alias && pkg) { names.push(pkg.split('/').pop() ?? pkg); }
+      });
     }
     return [...new Set(names)].filter(n => n.length > 1);
   }
 
   private getImportSource(node: any, _content: string): string | null {
+    // Go keeps each path in an import_spec, one per declaration or inside a
+    // grouped `import (…)` block; they are joined so one node names them all.
+    if (node.type === 'import_declaration') {
+      const paths: string[] = [];
+      this.walkTree(node, (n: any) => {
+        if (n.type !== 'import_spec') { return; }
+        const p = n.childForFieldName?.('path')?.text?.replace(/["`]/g, '').trim();
+        if (p) { paths.push(p); }
+      });
+      if (paths.length) { return paths.join(', '); }
+    }
+
     // Look for string literal child (the module path)
     for (let i = 0; i < node.childCount; i++) {
       const child = node.child(i);
@@ -861,6 +941,23 @@ export class TreeSitterParser {
 
     for (let i = 0; i < paramsNode.childCount; i++) {
       const child = paramsNode.child(i);
+      // Python parameter nodes carry no uniform name field: `typed_parameter`
+      // and both splat patterns only expose the identifier as a named child.
+      if (child.type === 'typed_parameter' || child.type === 'typed_default_parameter'
+          || child.type === 'list_splat_pattern' || child.type === 'dictionary_splat_pattern') {
+        const nameNode = child.childForFieldName?.('name')
+          ?? (child.namedChildren ?? []).find((c: any) => c.type === 'identifier');
+        const name = nameNode?.text?.trim();
+        if (name && /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) {
+          params.push({
+            name,
+            type:         child.childForFieldName?.('type')?.text?.trim(),
+            defaultValue: child.childForFieldName?.('value')?.text?.trim(),
+            rest:         child.type === 'list_splat_pattern' || child.type === 'dictionary_splat_pattern',
+          });
+        }
+        continue;
+      }
       if (['identifier', 'required_parameter', 'optional_parameter',
            'rest_parameter', 'default_parameter', 'typed_parameter',
            'assignment_pattern', 'rest_pattern', 'object_pattern', 'array_pattern'].includes(child.type)) {
@@ -877,7 +974,10 @@ export class TreeSitterParser {
           for (const name of new Set(names)) { params.push({ name, rest: false }); }
         } else {
           const name     = nameNode.text.replace(/^\.\.\./, '').trim();
-          if (name && /^\w+$/.test(name)) {
+          // IdentifierName, not just ASCII: JavaScript allows letters, letter
+          // numbers, marks, decimal digits and connector punctuation after the
+          // first character (e.g. `función`, `значение`, `ñame`).
+          if (name && /^[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$]*$/u.test(name)) {
             params.push({
               name,
               type:         typeNode?.text?.replace(/^:\s*/, '').trim(),
@@ -926,7 +1026,8 @@ export class TreeSitterParser {
 
   // ── Scope analysis (same logic as before, now applied to real AST bodies) ─
 
-  private stripStringsAndComments(code: string): string {
+  private stripStringsAndComments(code: string, language: string = 'javascript'): string {
+    const python = language === 'python';
     let result = '';
     let i = 0;
     const len = code.length;
@@ -934,13 +1035,23 @@ export class TreeSitterParser {
       const char = code[i];
       const next = code[i + 1];
 
-      if (char === '/' && next === '/') {
+      if (!python && char === '/' && next === '/') {
         i += 2;
         while (i < len && code[i] !== '\n') { i++; }
-      } else if (char === '/' && next === '*') {
+      } else if (!python && char === '/' && next === '*') {
         i += 2;
         while (i < len && !(code[i] === '*' && code[i + 1] === '/')) { i++; }
         i += 2;
+      } else if (python && char === '#') {
+        while (i < len && code[i] !== '\n') { i++; }
+      } else if (python && (code.startsWith('"""', i) || code.startsWith("'''", i))) {
+        const fence = code.slice(i, i + 3);
+        i += 3;
+        while (i < len && !code.startsWith(fence, i)) {
+          if (code[i] === '\\') { i += 2; }
+          else { i++; }
+        }
+        i += 3;
       } else if (char === '"' || char === "'") {
         const quote = char;
         i++;
@@ -956,7 +1067,7 @@ export class TreeSitterParser {
           else { i++; }
         }
         i++;
-      } else if (char === '/') {
+      } else if (!python && char === '/') {
         let j = i + 1;
         let isRegex = false;
         while (j < len && code[j] !== '\n') {
@@ -1185,11 +1296,11 @@ export class TreeSitterParser {
     bodyAstNode: any = null,
     parentVars: string[] = []
   ): { undefinedRefs: string[]; localVars: string[]; instantiates: string[] } {
-    const withoutStrings = this.stripStringsAndComments(body);
+    const withoutStrings = this.stripStringsAndComments(body, language);
     const cleanBody = this.stripTypeAnnotations(withoutStrings);
     const localVars: string[] = [];
     const localPatterns: RegExp[] = language === 'python'
-      ? [/^\s+(\w+)\s*=/gm, /for\s+(\w+)\s+in/g, /except\s+\w+\s+as\s+(\w+)/g]
+      ? [/^\s*(\w+)\s*=/gm, /for\s+(\w+)\s+in/g, /except\s+\w+\s+as\s+(\w+)/g]
       : [/(?:const|let|var)\s+(\w+)/g, /(?:const|let|var)\s+\{([^}]+)\}/g,
          /(?:const|let|var)\s+\[([^\]]+)\]/g,
          /for\s*\(\s*(?:const|let|var)\s+(\w+)/g, /catch\s*\(\s*(\w+)\s*\)/g];
@@ -1246,12 +1357,33 @@ export class TreeSitterParser {
       'Bun','Deno',
     ]);
 
+    // Names that Python resolves without an import. Kept separate so the
+    // JavaScript list above is untouched.
+    const PYTHON_BUILTINS = new Set([
+      'abs','aiter','all','anext','any','ascii','bin','bool','breakpoint','bytearray',
+      'bytes','callable','chr','classmethod','compile','complex','delattr','dict','dir',
+      'divmod','enumerate','eval','exec','filter','float','format','frozenset','getattr',
+      'globals','hasattr','hash','help','hex','id','input','int','isinstance','issubclass',
+      'iter','len','list','locals','map','max','memoryview','min','next','object','oct',
+      'open','ord','pow','print','property','range','repr','reversed','round','set',
+      'setattr','slice','sorted','staticmethod','str','sum','super','tuple','type','vars',
+      'zip','__import__','True','False','None','NotImplemented','Ellipsis',
+      'BaseException','Exception','ArithmeticError','AssertionError','AttributeError',
+      'EOFError','ImportError','IndexError','KeyError','KeyboardInterrupt','LookupError',
+      'MemoryError','NameError','NotImplementedError','OSError','IOError','OverflowError',
+      'RecursionError','RuntimeError','StopIteration','StopAsyncIteration','SyntaxError',
+      'IndentationError','TabError','SystemError','SystemExit','TypeError','UnboundLocalError',
+      'UnicodeError','UnicodeDecodeError','UnicodeEncodeError','UnicodeTranslateError',
+      'ValueError','ZeroDivisionError',
+    ]);
+
     const inScope = new Set([
       ...params.map(p => p.name),
       ...localVars, ...fileImportedNames, ...fileModuleLevelVars,
       ...fileDefinedSymbols,
       ...parentVars,
       ...JS_BUILTINS,
+      ...(language === 'python' ? PYTHON_BUILTINS : []),
     ]);
 
     const instantiates: string[] = [];
@@ -1306,6 +1438,17 @@ export class TreeSitterParser {
 // ─── Regex fallback (for languages without WASM grammars) ────────────────────
 // Kept lean — only used when tree-sitter can't parse a file.
 
+// A signature with the body brace on the next line still declares a method;
+// nothing else after a call statement looks like an opener.
+function opensBodyOnNextLine(lines: string[], i: number): boolean {
+  for (let j = i + 1; j < lines.length && j <= i + 2; j++) {
+    const next = lines[j].trim();
+    if (next === '') { continue; }
+    return next.startsWith('{');
+  }
+  return false;
+}
+
 class RegexFallbackParser {
   parse(filePath: string, content: string, language: string): ParsedFile {
     const lines = content.split('\n');
@@ -1339,21 +1482,39 @@ class RegexFallbackParser {
       return { filePath, language, nodes, edges, callRefs, parseErrors: [] };
     }
 
-    const patterns: Array<{ r: RegExp; t: NodeType }> = [
+    // A declaration opens a body: `{` on the line, `{` on the next one, or a
+    // `def`/`func`/`fun` keyword. An indented `name(...)` line ending in `;`, or
+    // one followed by another statement, is a call.
+    const methodHead = `^\\s+(?:public\\s+|private\\s+|protected\\s+|static\\s+|async\\s+)*` +
+      `(?!(?:if|for|while|switch|catch|foreach|using|lock|synchronized|with|elif|except|until|unless)\\b)`;
+    const inlineBody = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\{`);
+    const bodyBelow  = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\)(?:\\s+(?:const|noexcept|override|final|mutable))*\\s*$`);
+    const keywordDeclaration = /^\s+(?:[\w@]+\s+)*(?:def|func|fun)\s+(?:<[^>]*>\s*)?(?:[\w:]+\s*\.\s*)?(\w+)/;
+    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean; declared?: boolean }> = [
       { r: /(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/,                     t: 'class'     },
       { r: /(?:export\s+)?interface\s+(\w+)/,                                  t: 'interface' },
-      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function'  },
-      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function'  },
-      { r: /^\s+(?:public\s+|private\s+|protected\s+|static\s+|async\s+)*(?!(?:if|for|while|switch|catch|foreach|using|lock|synchronized|with|elif|except|until|unless)\b)(\w+)\s*\(/, t: 'method' },
-      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable'  },
+      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function', declared: true },
+      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function', declared: true },
+      { r: inlineBody,                                                        t: 'method'    },
+      { r: bodyBelow,                                                         t: 'method', opensBodyBelow: true },
+      { r: keywordDeclaration,                                                t: 'method', declared: true },
+      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable', declared: true },
     ];
 
     for (let i = 0; i < lines.length; i++) {
-      for (const { r, t } of patterns) {
+      for (const { r, t, opensBodyBelow, declared } of patterns) {
         const m = r.exec(lines[i]);
         if (!m || !m[1] || m[1] === '__file__') { continue; }
-        if (KEYWORDS.has(m[1].toLowerCase())) { continue; }
-        if (TEST_HOOKS.has(m[1].toLowerCase())) { continue; }
+        if (opensBodyBelow && !opensBodyOnNextLine(lines, i)) { continue; }
+        // Only a declaration keyword (def/func/fun/function/const...) proves that
+        // a name like `setup` or `delete` is declared here (#40). Without one,
+        // `describe("x") {` is a call with a trailing block (Swift, Kotlin).
+        // Class names are matched case-sensitively: `class Test` is real,
+        // "class for" is prose in a comment.
+        if (!declared) {
+          const word = t === 'class' || t === 'interface' ? m[1] : m[1].toLowerCase();
+          if (KEYWORDS.has(word) || TEST_HOOKS.has(word)) { continue; }
+        }
         if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(t)) { continue; }
         const nid = makeNodeId(filePath, m[1], i + 1);
         nodes.push({

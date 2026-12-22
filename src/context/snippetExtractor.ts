@@ -33,12 +33,13 @@ export class SnippetExtractor {
     try {
       const lines = fs.readFileSync(node.filePath, 'utf-8').split('\n');
       const start = Math.max(0, node.line - 1);           // line is 1-based
-      const end   = Math.min(
-        lines.length,
-        node.endLine > node.line
-          ? Math.min(node.endLine, start + MAX_SNIPPET_LINES)
-          : start + MAX_SNIPPET_LINES
-      );
+      // endLine is 1-based and inclusive, so a symbol that fits on one line
+      // (endLine === line) still ends at endLine. Without a known end, fall
+      // back to the line cap.
+      const knownEnd = node.endLine >= node.line
+        ? Math.max(start + 1, node.endLine)
+        : start + MAX_SNIPPET_LINES;
+      const end = Math.min(lines.length, knownEnd, start + MAX_SNIPPET_LINES);
 
       const snippet = lines.slice(start, end).join('\n');
 

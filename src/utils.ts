@@ -40,8 +40,8 @@ export function isConfigPath(filePath: string): boolean {
   // Whitelist check
   if (CONFIG_WHITELIST.has(name)) { return true; }
   
-  // Pattern check for *.config.{ts,js,mjs,json}
-  if (/\.config\.(ts|js|mjs|json)$/i.test(name)) { return true; }
+  // Pattern check for *.config.{ts,js,mjs,cjs,json}
+  if (/\.config\.(ts|js|mjs|cjs|json)$/i.test(name)) { return true; }
 
   return false;
 }
@@ -223,7 +223,7 @@ function isRegexBacktrackSafe(pattern: string): boolean {
 
     const brace = c === '{' ? /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i)) : null;
     if (c === '*' || c === '+' || c === '?' || brace) {
-      const unbounded = c === '*' || c === '+' || (brace !== null && brace[2] !== undefined);
+      const unbounded = c === '*' || c === '+' || (brace !== null && brace[3] === '');
       if (unbounded) {
         if (prevAtomWasRiskyGroup) { return false; }
         if (++unboundedCount > 2) { return false; }

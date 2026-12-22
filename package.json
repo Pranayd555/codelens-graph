@@ -2,7 +2,7 @@
   "name": "codelens-graph",
   "displayName": "CodeLens Graph",
   "description": "Builds a live knowledge graph of your codebase so AI agents understand everything before acting.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "PranayDas",
   "repository": {
     "type": "git",
@@ -251,6 +251,8 @@
             ".tsx",
             ".js",
             ".jsx",
+            ".mjs",
+            ".cjs",
             ".py",
             ".go",
             ".rs",
@@ -268,14 +270,14 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "d3": "^7.9.2",
-    "sql.js": "^1.15.2",
+    "sql.js": "^1.17.0",
     "tree-sitter-wasms": "^0.1.13",
     "web-tree-sitter": "^0.22.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@types/sql.js": "^1.4.9",
+    "@types/sql.js": "^1.16.1",
     "@types/vscode": "^1.95.0",
     "esbuild": "^0.28.2",
     "ts-node": "^10.9.2",

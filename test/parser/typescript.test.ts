@@ -402,6 +402,21 @@ function withDefault(p = 1, ...rest) { return p + rest.length; }
     assert.deepEqual(refsOf(get(parsed, 'load')), ['globalThing']);
   });
 
+  it('maps .cjs to javascript, with its require() bound', async () => {
+    const cjs = await fx.parse('legacy/index.cjs', `const { readFile } = require('fs');
+function loadConfig(file) {
+  return readFile(file);
+}
+module.exports = { loadConfig };
+`);
+    assert.equal(cjs.language, 'javascript');
+    assert.deepEqual(cjs.nodes.filter(n => n.type === 'import').map(n => n.name), ['fs']);
+    const load = get(cjs, 'loadConfig', 'function');
+    assert.equal(load.line, 2);
+    assert.deepEqual(refsOf(load), [], 'readFile comes from require(), so it is not undefined');
+    assert.deepEqual(callsFrom(cjs, 'loadConfig'), ['readFile']);
+  });
+
   it('maps .mjs and .jsx to javascript, including JSX syntax', async () => {
     const mjs = await fx.parse('m.mjs', "export function hello() { return 'hi'; }\n");
     assert.equal(mjs.language, 'javascript');
@@ -531,7 +546,7 @@ export function run() { return 1; }
     assert.deepEqual(namesOf(parsed, 'function'), ['run']);
   });
 
-  it('keeps methods named like keywords or test hooks', { todo: 'BUG #40: KEYWORDS/TEST_HOOKS filters drop real declarations named delete/new/setup/before/after/test (astParser.ts:417-418)' }, async () => {
+  it('keeps methods named like keywords or test hooks', async () => {
     const parsed = await fx.parse('holder.ts', `export class Holder {
   delete(key: string) { return key; }
   setup() { return 1; }

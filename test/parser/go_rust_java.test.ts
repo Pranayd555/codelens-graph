@@ -41,6 +41,16 @@ func (s *Server) Start(ctx context.Context) (int, error) {
 }
 
 func helper(n string) {}
+
+var (
+\ttotal int
+\tlimit = 10
+)
+
+const (
+\tMinPort = 1
+\tMaxPort = 65535
+)
 `;
 
 const RUST_SOURCE = `use std::collections::HashMap;
@@ -133,20 +143,38 @@ describe('Go', () => {
     assert.ok(callsFrom(parsed, 'Start').includes('helper'));
   });
 
-  it('names import nodes after the imported package', { todo: 'BUG #38: Go import nodes have an empty name (getImportSource/extractImportNames ignore import_spec, astParser.ts:351, 602-637)' }, () => {
-    const names = parsed.nodes.filter(n => n.type === 'import').map(n => n.name);
-    assert.ok(names.every(n => n.length > 0));
-    assert.ok(names.join(' ').includes('fmt'));
+  it('names an aliased import after the package it imports', () => {
+    const block = parsed.nodes.find(n => n.type === 'import' && n.signature?.includes('str "strings"'));
+    assert.ok(block);
+    assert.ok(block.name.includes('strings'), block.name);
   });
 
-  it('does not flag imported packages as undefined refs', { todo: 'BUG #38: Go imports are not added to scope, so fmt/str are flagged in NewServer (astParser.ts:602-619)' }, () => {
+  it('names a plain import after its package path', () => {
+    const single = parsed.nodes.find(n => n.type === 'import' && n.signature === 'import "os"');
+    assert.ok(single);
+    assert.equal(single.name, 'os');
+  });
+
+  it('does not flag imported packages as undefined refs', () => {
     const refs = refsOf(get(parsed, 'NewServer'));
     assert.ok(!refs.includes('fmt'));
     assert.ok(!refs.includes('str'));
   });
 
-  it('emits type, const and var declarations', { todo: 'BUG #38: type_declaration/var/const have no name field at top level, so Server, Handler, Version, counter are never emitted (astParser.ts:159-161, 554-576)' }, () => {
-    for (const name of ['Server', 'Handler', 'Version', 'counter']) {
+  it('emits type declarations, including type blocks', () => {
+    for (const name of ['Server', 'Handler']) {
+      assert.ok(find(parsed, name), name);
+    }
+  });
+
+  it('emits var declarations, including var blocks', () => {
+    for (const name of ['counter', 'total', 'limit']) {
+      assert.ok(find(parsed, name), name);
+    }
+  });
+
+  it('emits const declarations, including const blocks', () => {
+    for (const name of ['Version', 'MinPort', 'MaxPort']) {
       assert.ok(find(parsed, name), name);
     }
   });
@@ -189,7 +217,7 @@ describe('Rust', () => {
     assert.deepEqual(callsFrom(parsed, 'dist'), ['compute']);
   });
 
-  it('emits a fn named new', { todo: 'BUG #40: KEYWORDS contains "new", so Rust constructors `fn new` are dropped (astParser.ts:38, 417)' }, () => {
+  it('emits a fn named new', () => {
     assert.ok(find(parsed, 'new', 'function'));
   });
 

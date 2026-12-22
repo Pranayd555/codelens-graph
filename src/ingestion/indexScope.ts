@@ -87,7 +87,7 @@ export function toggleFolder(
   // Unchecking: drop the folder itself and anything selected inside it.
   const withoutTarget = folders.filter(f => !isWithin(f, target));
   const ancestor = folders.length
-    ? folders.find(f => f !== target && isWithin(target, f))
+    ? folders.find(f => key(f) !== key(target) && isWithin(target, f))
     : '';
   if (ancestor === undefined) {
     return withoutTarget.length ? withoutTarget : null;

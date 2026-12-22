@@ -97,14 +97,21 @@ describe('GraphDB nodes', () => {
     assert.deepEqual(db.getNodesByFile(a).map(n => n.name), ['good', 'existing']);
   });
 
-  it('a file whose first write was rolled back can be written again', {
-    todo: 'BUG #33: the rollback in upsertNodes leaves the new files row id in the fileIds cache, so later nodes point at a missing files row and are invisible',
-  }, () => {
+  it('a file whose first write was rolled back can be written again', () => {
     const a = fx.path('fresh.ts');
     const bad = { ...makeNode(a, 'bad'), name: null } as unknown as GraphNode;
     assert.throws(() => db.upsertNodes([makeNode(a, 'good'), bad]));
     db.upsertNodes([fileNode(a), makeNode(a, 'good')]);
     assert.deepEqual(db.getNodesByFile(a).map(n => n.name), ['fresh.ts', 'good']);
+    assert.deepEqual(db.getAllFiles(), [a]);
+  });
+
+  it('a successful write replaces the nodes without survivors of the old version', () => {
+    const a = fx.path('a.ts');
+    db.upsertNodes([fileNode(a), makeNode(a, 'old', 'function', 3)]);
+    db.deleteNodesByFile(a);
+    db.upsertNodes([fileNode(a), makeNode(a, 'new', 'function', 3)]);
+    assert.deepEqual(db.getNodesByFile(a).map(n => n.name), ['a.ts', 'new']);
     assert.deepEqual(db.getAllFiles(), [a]);
   });
 });
