@@ -17,6 +17,7 @@ class Repo {
     this.write('package.json', '{\n  "name": "codelens-graph",\n  "version": "0.3.1",\n  "main": "./dist/extension.js"\n}\n');
     this.write('package-lock.json', JSON.stringify({ name: 'codelens-graph', version: '0.3.1', lockfileVersion: 3, packages: { '': { name: 'codelens-graph', version: '0.3.1' } } }, null, 2) + '\n');
     this.write('README.md', 'code --install-extension codelens-graph-0.3.1.vsix\n');
+    this.write('.github/ISSUE_TEMPLATE/bug_report.yml', 'id: version\nplaceholder: "0.3.1"\n');
     this.write('changelog.md', '# Changelog\n\n---\n\n## [Unreleased]\n\n---\n\n## [0.3.1] - 2026-10-06\n\n### Changed\n- Old notes.\n\n---\n');
     this.write('src/a.ts', 'export const a = 1;\n');
     this.git('init', '-q', '-b', 'dev');
@@ -68,6 +69,7 @@ describe('release:prepare', () => {
     const lock = JSON.parse(repo.read('package-lock.json'));
     assert.deepEqual([lock.version, lock.packages[''].version], ['0.4.0', '0.4.0']);
     assert.equal(repo.read('README.md'), 'code --install-extension codelens-graph-0.4.0.vsix\n');
+    assert.equal(repo.read('.github/ISSUE_TEMPLATE/bug_report.yml'), 'id: version\nplaceholder: "0.4.0"\n');
 
     const notes = repo.run('release-notes.js', ['0.4.0']);
     assert.equal(notes.out, '### Fixed\n- A fix users notice.\n');

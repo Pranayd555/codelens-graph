@@ -78,7 +78,7 @@ Match the surrounding code: comment density, naming and idioms. Comments explain
    ```bash
    npm run release:prepare -- 0.4.0
    ```
-   This turns `## [Unreleased]` into `## [0.4.0] - <today>` with a new, empty Unreleased section above it, and sets the version in `package.json`, `package-lock.json` and the README. Read the notes through, then commit `Release 0.4.0` (through a pull request into `dev`, like any change).
+   This turns `## [Unreleased]` into `## [0.4.0] - <today>` with a new, empty Unreleased section above it, and sets the version in `package.json`, `package-lock.json`, the README and the bug report form. Read the notes through, then commit `Release 0.4.0` (through a pull request into `dev`, like any change).
 2. Open a pull request from `dev` to `main`. Its **Changelog** check verifies that the version was bumped, that the changelog has notes for it, and that nothing is left under Unreleased. Merge it with a merge commit once CI is green.
 3. Tag the merge commit on `main`:
    ```bash
