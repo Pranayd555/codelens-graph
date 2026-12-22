@@ -109,12 +109,59 @@ describe('explicit workspace argument', { timeout: 120000 }, () => {
     assert.ok(!t.exists('elsewhere/.codelens'));
   });
 
-  it('keeps serving the given workspace when a VS Code window for another folder registers',
-    { todo: 'BUG #26: resolveActiveWorkspace (mcpServer.ts:166-194) consults the registry and cwd before the explicit start() path, so <workspace-path> is ignored' }, async () => {
+  it('keeps serving the given workspace when a VS Code window for another folder registers', async () => {
       writeRegistry(home, { 1: { path: t.path('other'), lastActive: Date.now() } });
       const { text } = await client.call('codelens_search', { query: 'projFn' });
       assert.match(text, /projFn @ src\/a\.ts:1/);
     });
+});
+
+describe('--auto: the project the agent runs in', { timeout: 120000 }, () => {
+  const t = new TempDir();
+  const clients: McpClient[] = [];
+  let home: string;
+  const search = async (opts: { arg?: string; cwd: string }, query: string) => {
+    const client = await McpClient.start({ arg: opts.arg ?? '--auto', cwd: opts.cwd, home });
+    clients.push(client);
+    return (await client.call('codelens_search', { query })).text;
+  };
+
+  before(async () => {
+    home = t.mkdir('home');
+    for (const [dir, fn] of [['mine', 'mineFn'], ['active', 'activeFn'], ['home', 'homeFn']]) {
+      t.write(`${dir}/src/a.ts`, `export function ${fn}() { return 1; }\n`);
+      await buildIndex(t.path(dir));
+    }
+    writeRegistry(home, {
+      1: { path: t.path('mine'), lastActive: 1000 },
+      2: { path: t.path('active'), lastActive: 2000 },
+    });
+  });
+  after(async () => {
+    await Promise.all(clients.map(c => c.close()));
+    t.cleanup();
+  });
+
+  it('wins over a more recently active window, also from a subfolder', async () => {
+    assert.match(await search({ cwd: t.path('mine') }, 'mineFn'), /mineFn @ src\/a\.ts:1/);
+    assert.match(await search({ cwd: t.path('mine/src') }, 'mineFn'), /mineFn @ src\/a\.ts:1/);
+  });
+
+  it('the home folder does not count as a project, even when it is indexed', async () => {
+    assert.match(await search({ cwd: home }, 'activeFn'), /activeFn @ src\/a\.ts:1/);
+    assert.match(await search({ cwd: t.mkdir('home/notes') }, 'activeFn'), /activeFn @ src\/a\.ts:1/);
+  });
+
+  it('a given path that does not exist (an unexpanded ${workspaceFolder}) falls back to the active window', async () => {
+    assert.match(await search({ arg: '${workspaceFolder}', cwd: t.mkdir('elsewhere') }, 'activeFn'), /activeFn @ src\/a\.ts:1/);
+  });
+
+  it('status and triage say which project answered', async () => {
+    const client = await McpClient.start({ arg: '--auto', cwd: t.path('mine'), home });
+    clients.push(client);
+    assert.match((await client.call('codelens_status')).text, /^- Workspace: .*mine$/m);
+    assert.match((await client.call('codelens_triage', { task: 'add a feature' })).text, /files indexed · mine$/m);
+  });
 });
 
 describe('index scope from .vscode/settings.json', { timeout: 120000 }, () => {

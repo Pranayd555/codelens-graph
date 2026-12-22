@@ -41,8 +41,8 @@ Not every task needs the same depth of context. The `codelens_triage` tool class
 |------|-----------|------|------------|
 | 1 | Typo, comment, format | None | 0 tokens |
 | 2 | "Where is X defined?" | `codelens_search` | ~50 tokens |
-| 3 | Feature / bug fix | `codelens_context` (short/deep) | ~200–500 tokens |
-| 4 | Refactor / rename across files | `codelens_context` + `codelens_impact` | ~600–1200 tokens |
+| 3 | Feature / bug fix | `codelens_context` (short/deep) | up to ~1,000 tokens (deep: 2,500) |
+| 4 | Refactor / rename across files | `codelens_context` + `codelens_impact` | up to ~1,500 tokens |
 
 The agent always calls `codelens_triage` first. It costs ~10 tokens and prevents a Tier 1 task from triggering a full Tier 3 context pull.
 
@@ -128,7 +128,7 @@ CodeLens Graph features an automatic configuration engine that sets up MCP setti
 |---------|---------|-------------|
 | `codeLensGraph.autoRebuildOnSave` | `true` | Update graph on file save |
 | `codeLensGraph.maxGraphDepth` | `2` | BFS hops from entry points |
-| `codeLensGraph.maxTokenBudget` | `2000` | Token cap for agent context |
+| `codeLensGraph.maxTokenBudget` | `2000` | Token cap for the whole agent context |
 | `codeLensGraph.includeFolders` | `[]` (whole workspace) | Folders to index, workspace-relative. Root-level files are always indexed. Stored in `.vscode/settings.json`, so the team and a standalone MCP server share it |
 | `codeLensGraph.largeWorkspaceThreshold` | `5000` | Above this many indexable files, a never-indexed workspace waits for a folder selection |
 | `codeLensGraph.excludePatterns` | `node_modules, dist…` | Globs to skip (`**` supported) |
