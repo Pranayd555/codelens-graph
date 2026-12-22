@@ -6,6 +6,10 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] - 2026-12-22
+
 ### Added
 - **`.cjs` files are indexed, and `.mjs` is now part of the default extension list.** CommonJS projects that use the `.cjs` extension now show their functions, imports and call links like `.js` files do, so those calls no longer disappear from the graph; `require('./lib/db')` finds `lib/db.cjs`, and `*.config.cjs` counts as a config file. `.mjs` was already parsed as JavaScript, but it was missing from the default `supportedExtensions`, so it was skipped unless you added it by hand (#47, thanks @juanjopolo25 in #74).
 
