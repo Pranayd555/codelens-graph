@@ -40,8 +40,8 @@ export function isConfigPath(filePath: string): boolean {
   // Whitelist check
   if (CONFIG_WHITELIST.has(name)) { return true; }
   
-  // Pattern check for *.config.{ts,js,mjs,json}
-  if (/\.config\.(ts|js|mjs|json)$/i.test(name)) { return true; }
+  // Pattern check for *.config.{ts,js,mjs,cjs,json}
+  if (/\.config\.(ts|js|mjs|cjs|json)$/i.test(name)) { return true; }
 
   return false;
 }

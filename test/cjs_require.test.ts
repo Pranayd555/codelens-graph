@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { ASTParser } from '../src/ingestion/astParser';
+import { WorkspaceScanner } from '../src/ingestion/workspaceScanner';
 import { GraphDB } from '../src/graph/graphDB';
 import { GraphEdge } from '../src/types';
 
@@ -127,6 +128,52 @@ async function query() {
     const aliasCallEdge = calls.find((e: GraphEdge) => e.toId === targetDbAll.id);
 
     assert.ok(aliasCallEdge, 'GraphDB should create a "calls" edge from query to dbAll through aliased require');
+
+    graphDb.close();
+  });
+
+  it('indexes a .cjs file and links the call that goes through its require()', async () => {
+    const wsDir = path.join(tempDir, 'cjs-ext-ws');
+    fs.mkdirSync(path.join(wsDir, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'lib', 'db.cjs'), `
+function dbAll(sql) { return ['cjs']; }
+module.exports = { dbAll };
+`);
+    // Extensionless require: the target is only found through .cjs.
+    fs.writeFileSync(path.join(wsDir, 'app.cjs'), `
+const { dbAll } = require('./lib/db');
+
+function getUsers() { return dbAll('SELECT 1'); }
+module.exports = { getUsers };
+`);
+    // Explicit extension, as CommonJS code usually writes it.
+    fs.writeFileSync(path.join(wsDir, 'explicit.cjs'), `
+const { dbAll: all } = require('./lib/db.cjs');
+
+function count() { return all('SELECT count(*)'); }
+module.exports = { count };
+`);
+
+    const graphDb = new GraphDB(path.join(wsDir, '.codelens'));
+    await graphDb.init();
+    const scanner = new WorkspaceScanner(parser, graphDb);
+    await scanner.scanWorkspace(
+      { workspaceRoot: wsDir, folders: [] },
+      { excludePatterns: [], supportedExtensions: ['.js', '.cjs'] },
+    );
+
+    const dbFile = path.join(wsDir, 'lib', 'db.cjs');
+    const dbAll = graphDb.getNodesByFile(dbFile).find(n => n.name === 'dbAll' && n.type === 'function');
+    assert.ok(dbAll, '.cjs files are indexed and their functions stored');
+    assert.equal(dbAll.language, 'javascript');
+
+    const callTargets = (rel: string, name: string) => {
+      const fn = graphDb.getNodesByFile(path.join(wsDir, rel)).find(n => n.name === name)!;
+      assert.ok(fn, `${name} should be a symbol in ${rel}`);
+      return graphDb.getEdgesFrom(fn.id, 'calls').map((e: GraphEdge) => graphDb.getNode(e.toId)?.name);
+    };
+    assert.deepEqual(callTargets('app.cjs', 'getUsers'), ['dbAll'], 'require("./lib/db") links into db.cjs');
+    assert.deepEqual(callTargets('explicit.cjs', 'count'), ['dbAll'], 'require("./lib/db.cjs") links into db.cjs');
 
     graphDb.close();
   });

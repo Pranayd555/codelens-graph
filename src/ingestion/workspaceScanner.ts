@@ -334,24 +334,10 @@ export class WorkspaceScanner {
     const workspaceRoot = scope.workspaceRoot;
     const absolutePath = path.isAbsolute(filePath) ? filePath : path.resolve(workspaceRoot, filePath);
     if (!isInScope(absolutePath, scope) || isNodeModulePath(absolutePath)) { return false; }
-    const ext = path.extname(absolutePath).toLowerCase();
-    const filename = path.basename(absolutePath);
+    if (this.isSymlinkedPath(absolutePath, workspaceRoot)) { return false; }
     const relPath = path.relative(workspaceRoot, absolutePath).replace(/\\/g, '/');
 
-    if (ALWAYS_EXCLUDE_FILES.has(filename)) { return false; }
-
-    for (const pattern of options.excludePatterns) {
-      if (this.matchesGlob(relPath, filename, pattern)) { return false; }
-    }
-
-    const isConfig = isConfigPath(absolutePath);
-
-    if (isConfig && CONFIG_EXTS.has(ext)) {
-      return true;
-    }
-
-    const extSet = new Set(options.supportedExtensions.map(e => e.toLowerCase()));
-    if (!extSet.has(ext)) { return false; }
+    if (!this.shouldIndexFile(absolutePath, relPath, options)) { return false; }
 
     // Folder-name excludes apply below the selected folders, not to the
     // folders the user explicitly chose.
@@ -380,6 +366,7 @@ export class WorkspaceScanner {
   isTrackedLocation(absPath: string, scope: IndexScope, options: ScanOptions): boolean {
     const relPath = relativeToWorkspace(absPath, scope.workspaceRoot);
     if (relPath === null || !isInScope(absPath, scope) || isNodeModulePath(absPath)) { return false; }
+    if (this.isSymlinkedPath(absPath, scope.workspaceRoot)) { return false; }
     const selectedRoot = scope.folders
       .map(f => f.toLowerCase())
       .find(f => relPath.toLowerCase() === f || relPath.toLowerCase().startsWith(f + '/')) ?? '';
@@ -396,23 +383,23 @@ export class WorkspaceScanner {
   async listFilesUnder(absDir: string, scope: IndexScope, options: ScanOptions): Promise<string[]> {
     if (!this.isTrackedLocation(absDir, scope, options)) { return []; }
     const files: string[] = [];
-    const extSet = new Set(options.supportedExtensions.map(e => e.toLowerCase()));
-    await this.walkDir(absDir, scope.workspaceRoot, extSet, options.excludePatterns, files, true);
+    await this.walkDir(absDir, scope.workspaceRoot, options, files, true);
     return files.filter(f => isInScope(f, scope));
   }
 
   // Every indexable file in scope: the selected folders (recursively) plus files
-  // directly in the workspace root. Never descends into node_modules.
+  // directly in the workspace root. Never descends into node_modules, and a
+  // selected folder inside node_modules is rejected here too (isFileAllowed
+  // rejects its files, so a watcher save never indexes them).
   async listFiles(scope: IndexScope, options: ScanOptions): Promise<string[]> {
-    const files  = new Array<string>();
-    const extSet = new Set(options.supportedExtensions.map(e => e.toLowerCase()));
-    const userPatterns = options.excludePatterns;
+    const files = new Array<string>();
 
     for (const root of scopeRoots(scope)) {
-      await this.walkDir(root, scope.workspaceRoot, extSet, userPatterns, files, true);
+      if (isNodeModulePath(root)) { continue; }
+      await this.walkDir(root, scope.workspaceRoot, options, files, true);
     }
     if (scope.folders.length) {
-      await this.walkDir(scope.workspaceRoot, scope.workspaceRoot, extSet, userPatterns, files, false);
+      await this.walkDir(scope.workspaceRoot, scope.workspaceRoot, options, files, false);
     }
     return files;
   }
@@ -422,8 +409,7 @@ export class WorkspaceScanner {
   private async walkDir(
     dir: string,
     workspaceRoot: string,
-    exts: Set<string>,
-    userPatterns: string[],
+    options: ScanOptions,
     results: string[],
     recursive: boolean
   ): Promise<void> {
@@ -437,17 +423,63 @@ export class WorkspaceScanner {
 
       if (entry.isDirectory()) {
         if (!recursive || entry.name === 'node_modules') { continue; }
-        if (this.shouldExcludeDir(entry.name, relPath, userPatterns)) { continue; }
-        await this.walkDir(fullPath, workspaceRoot, exts, userPatterns, results, true);
+        if (this.shouldExcludeDir(entry.name, relPath, options.excludePatterns)) { continue; }
+        await this.walkDir(fullPath, workspaceRoot, options, results, true);
       } else if (entry.isFile()) {
-        const ext = path.extname(entry.name).toLowerCase();
-        const isConfig = isConfigPath(fullPath) && CONFIG_EXTS.has(ext);
-        if (this.shouldExcludeFile(entry.name, relPath, userPatterns) && !isConfig) { continue; }
-        if (exts.has(ext) || isConfig) {
+        if (this.shouldIndexFile(fullPath, relPath, options)) {
           results.push(fullPath);
         }
       }
     }
+  }
+
+  // The single "should this file be indexed" rule. Scanning and the watcher
+  // both call this, so a saved file and the next full scan agree.
+  private shouldIndexFile(absPath: string, relPath: string, options: ScanOptions): boolean {
+    const name = path.basename(absPath);
+    const ext  = path.extname(absPath).toLowerCase();
+
+    // 1. Hard-coded never-index files
+    if (ALWAYS_EXCLUDE_FILES.has(name)) { return false; }
+
+    // 2. Minified files - identifiable by .min.js / .min.css etc.
+    if (/\.min\.(js|css|mjs)$/.test(name)) { return false; }
+
+    // 3. Generated declaration files that aren't source
+    if (name.endsWith('.d.ts')) { return false; }
+
+    // 4. Map files
+    if (name.endsWith('.js.map') || name.endsWith('.css.map')) { return false; }
+
+    // 5. Config files are indexed as file nodes whatever their extension, but
+    //    only when the user has not excluded them.
+    const isConfig = isConfigPath(absPath) && CONFIG_EXTS.has(ext);
+    if (!isConfig && !options.supportedExtensions.some(e => e.toLowerCase() === ext)) { return false; }
+
+    // 6. User glob patterns; an explicit exclude wins over the config allowance.
+    for (const pattern of options.excludePatterns) {
+      if (this.matchesGlob(relPath, name, pattern)) { return false; }
+    }
+
+    return true;
+  }
+
+  // walkDir reads entries with Dirent, which reports a symlink as neither a file
+  // nor a directory, so a scan never indexes anything reached through a link.
+  // Watcher events arrive as plain paths, so the same rule is applied here. The
+  // comparison is below the workspace root, so a linked workspace root is fine.
+  private isSymlinkedPath(absPath: string, workspaceRoot: string): boolean {
+    let realRoot: string;
+    let realPath: string;
+    try {
+      realRoot = fs.realpathSync.native(workspaceRoot);
+      realPath = fs.realpathSync.native(absPath);
+    } catch {
+      return false; // gone or unreadable: nothing to index, and deletes must pass
+    }
+    const normalize = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const lexical = path.relative(path.resolve(workspaceRoot), path.resolve(absPath));
+    return normalize(path.relative(realRoot, realPath)) !== normalize(lexical);
   }
 
   // ── Directory exclusion ────────────────────────────────────────────────────
@@ -461,30 +493,6 @@ export class WorkspaceScanner {
     // its path or anything inside it (e.g. "**/generated/**" for "src/generated").
     for (const pattern of userPatterns) {
       if (this.matchesGlob(relPath, name, pattern) || matchPathFilter(relPath + '/', pattern)) { return true; }
-    }
-
-    return false;
-  }
-
-  // ── File exclusion ─────────────────────────────────────────────────────────
-
-  private shouldExcludeFile(name: string, relPath: string, userPatterns: string[]): boolean {
-    // 1. Hard-coded never-index files
-    if (ALWAYS_EXCLUDE_FILES.has(name)) { return true; }
-
-    // 2. Minified files — identifiable by .min.js / .min.css etc.
-    if (/\.min\.(js|css|mjs)$/.test(name)) { return true; }
-
-    // 3. Generated declaration files that aren't source
-    //    (*.d.ts is fine to skip — it's compiled output, not source)
-    if (name.endsWith('.d.ts')) { return true; }
-
-    // 4. Map files
-    if (name.endsWith('.js.map') || name.endsWith('.css.map')) { return true; }
-
-    // 5. User glob patterns
-    for (const pattern of userPatterns) {
-      if (this.matchesGlob(relPath, name, pattern)) { return true; }
     }
 
     return false;

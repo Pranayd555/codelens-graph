@@ -19,10 +19,11 @@ describe('Parser API basics', () => {
 
   it('maps extensions to languages, case-insensitively', () => {
     const exts = fx.parser.getSupportedExtensions();
-    for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.py', '.go', '.rs', '.java', '.cs', '.cpp', '.cc', '.c', '.h', '.rb', '.php', '.swift', '.kt']) {
+    for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.cs', '.cpp', '.cc', '.c', '.h', '.rb', '.php', '.swift', '.kt']) {
       assert.ok(exts.includes(ext), ext);
     }
     assert.equal(fx.parser.getLanguageForFile('src/App.TSX'), 'tsx');
+    assert.equal(fx.parser.getLanguageForFile('legacy/tool.CJS'), 'javascript');
     assert.equal(fx.parser.getLanguageForFile('x.py'), 'python');
     assert.equal(fx.parser.getLanguageForFile('README.md'), null);
     assert.equal(fx.parser.canParse('main.go'), true);

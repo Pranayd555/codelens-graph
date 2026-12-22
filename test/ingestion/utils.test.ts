@@ -33,8 +33,8 @@ describe('isConfigPath', () => {
     }
   });
 
-  it('accepts *.config.{ts,js,mjs,json}', () => {
-    for (const name of ['webpack.config.js', 'rollup.config.mjs', 'app.config.json', 'eslint.CONFIG.ts']) {
+  it('accepts *.config.{ts,js,mjs,cjs,json}', () => {
+    for (const name of ['webpack.config.js', 'rollup.config.mjs', 'build.config.cjs', 'app.config.json', 'eslint.CONFIG.ts']) {
       assert.equal(isConfigPath(p('sub', name)), true, name);
     }
     assert.equal(isConfigPath(p('app.config.yaml')), false);

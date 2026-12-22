@@ -10,7 +10,9 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // manual rebuild. 2: CommonJS require() imports (#9). 3: arrow-function symbols,
 // JS default/rest/destructured params, no JSX intrinsics in undefinedRefs.
 // 4: non-ASCII parameter names (#43); the regex fallback no longer indexes
-// indented call statements as methods (#44). 5: declarations named like
+// indented call statements as methods (#44).
+// 5: Go import names, imported packages in scope, and type/var/const
+// declarations, including grouped blocks (#38); declarations named like
 // keywords or test hooks are kept (#40).
 export const PARSER_VERSION = '5';
 
@@ -22,6 +24,7 @@ const EXTENSION_MAP: Record<string, { language: string; wasm: string }> = {
   '.js':   { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.jsx':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.mjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
+  '.cjs':  { language: 'javascript', wasm: 'tree-sitter-javascript.wasm' },
   '.py':   { language: 'python',     wasm: 'tree-sitter-python.wasm'     },
   '.go':   { language: 'go',         wasm: 'tree-sitter-go.wasm'         },
   '.rs':   { language: 'rust',       wasm: 'tree-sitter-rust.wasm'       },
@@ -428,111 +431,113 @@ export class TreeSitterParser {
       const ourType = query.nodeTypes[tsNode.type];
       if (!ourType) { return; }
       if (ourType === 'variable' && (this.isCommonJsRequire(tsNode) || this.declaresBoundFunction(tsNode))) { return; }
-
-      // Get name
-      const name = this.getNodeName(tsNode, query.nameField, content);
-      if (!name || name === '__file__') { return; }
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(ourType)) { return; }
 
       // `const f = () => {}` is located and described by its whole declaration.
-      const bound    = this.boundFunction(tsNode);
-      const declNode = bound?.declaration ?? tsNode;
-      const nodeType = bound?.isClassField ? 'method' : ourType;
-      const line     = declNode.startPosition.row + 1;
-      const endLine  = declNode.endPosition.row + 1;
+      const bound = this.boundFunction(tsNode);
 
-      // Get params
-      let params = query.paramsField
-        ? this.extractParams(tsNode.childForFieldName?.(query.paramsField), content)
-        : undefined;
-      // `x => x + 1` has a single `parameter` instead of a parameter list.
-      if (!params && tsNode.type === 'arrow_function') {
-        const single = tsNode.childForFieldName?.('parameter');
-        if (single?.type === 'identifier') { params = [{ name: single.text.trim(), rest: false }]; }
-      }
+      for (const entry of this.declarationEntries(tsNode, query.nameField, content)) {
+        const name = entry.name;
+        if (name === '__file__') { continue; }
 
-      // Get return type
-      const returnType = query.returnField
-        ? tsNode.childForFieldName?.(query.returnField)?.text?.trim()
-        : undefined;
+        const declNode = bound?.declaration ?? entry.node;
+        const nodeType = bound?.isClassField ? 'method' : ourType;
+        const line     = declNode.startPosition.row + 1;
+        const endLine  = declNode.endPosition.row + 1;
 
-      // Get modifiers (export, async, public, etc.)
-      const modifiers = bound
-        ? [...new Set([...this.extractModifiers(declNode, content), ...this.extractModifiers(tsNode, content)])]
-        : this.extractModifiers(tsNode, content);
-
-      // Get docstring from preceding comment
-      const docComment = this.extractDocComment(declNode, lines);
-
-      // Scope analysis on function/method bodies
-      let undefinedRefs: string[] | undefined;
-      let localVars:     string[] | undefined;
-      let instantiates:  string[] | undefined;
-
-      if (ourType === 'function' || ourType === 'method') {
-        const bodyNode = (query.bodyField ? tsNode.childForFieldName?.(query.bodyField) : null) ?? tsNode;
-        const body = query.bodyField
-          ? tsNode.childForFieldName?.(query.bodyField)?.text ?? ''
-          : content.slice(tsNode.startIndex, tsNode.endIndex);
-
-        const parentVars = this.collectParentScopes(tsNode, language, content);
-
-        const scope = this.analyseScope(body, params ?? [], fileImportedNames, fileModuleLevelVars, language, fileDefinedSymbols, bodyNode, parentVars);
-        if (scope.undefinedRefs.length)  undefinedRefs = scope.undefinedRefs;
-        if (scope.localVars.length)      localVars     = scope.localVars;
-        if (scope.instantiates.length)   instantiates  = scope.instantiates;
-      }
-
-      // Track module-level vars for scope analysis
-      if (ourType === 'variable' && tsNode.startPosition.column === 0) {
-        fileModuleLevelVars.push(name);
-      }
-
-      const nodeId = makeNodeId(filePath, name, line);
-      const graphNode: GraphNode = {
-        id: nodeId, type: nodeType, name, filePath,
-        line, endLine, language,
-        signature:   content.slice(declNode.startIndex, declNode.startIndex + 200).split('\n')[0].trim(),
-        returnType,
-        params,
-        modifiers,
-        docComment,
-        undefinedRefs,
-        localVars,
-        instantiates,
-        hash:      contentHash(content.slice(tsNode.startIndex, tsNode.endIndex)),
-        updatedAt: now,
-      };
-
-      nodes.push(graphNode);
-      if (nodeType === 'function' || nodeType === 'method') { functionNodes.set(tsNode.id, graphNode); }
-      edges.push({
-        id: makeEdgeId(fileNode.id, 'contains', nodeId),
-        fromId: fileNode.id, toId: nodeId, type: 'contains',
-      });
-
-      // Emit undefined_ref edges
-      if (undefinedRefs) {
-        for (const ref of undefinedRefs) {
-          edges.push({
-            id: makeEdgeId(nodeId, 'undefined_ref', `${filePath}::${ref}::0`),
-            fromId: nodeId,
-            toId:   `${filePath}::${ref}::0`,
-            type:   'undefined_ref',
-            metadata: { symbolName: ref },
-          });
+        // Get params
+        let params = query.paramsField
+          ? this.extractParams(tsNode.childForFieldName?.(query.paramsField), content)
+          : undefined;
+        // `x => x + 1` has a single `parameter` instead of a parameter list.
+        if (!params && tsNode.type === 'arrow_function') {
+          const single = tsNode.childForFieldName?.('parameter');
+          if (single?.type === 'identifier') { params = [{ name: single.text.trim(), rest: false }]; }
         }
-      }
 
-      // Emit instantiates edges
-      if (instantiates) {
-        for (const cls of instantiates) {
-          edges.push({
-            id: makeEdgeId(nodeId, 'instantiates', `__class__::${cls}`),
-            fromId: nodeId, toId: `__class__::${cls}`,
-            type: 'instantiates', metadata: { className: cls },
-          });
+        // Get return type
+        const returnType = query.returnField
+          ? tsNode.childForFieldName?.(query.returnField)?.text?.trim()
+          : undefined;
+
+        // Get modifiers (export, async, public, etc.)
+        const modifiers = bound
+          ? [...new Set([...this.extractModifiers(declNode, content), ...this.extractModifiers(tsNode, content)])]
+          : this.extractModifiers(tsNode, content);
+
+        // Get docstring from preceding comment
+        const docComment = this.extractDocComment(declNode, lines);
+
+        // Scope analysis on function/method bodies
+        let undefinedRefs: string[] | undefined;
+        let localVars:     string[] | undefined;
+        let instantiates:  string[] | undefined;
+
+        if (ourType === 'function' || ourType === 'method') {
+          const bodyNode = (query.bodyField ? tsNode.childForFieldName?.(query.bodyField) : null) ?? tsNode;
+          const body = query.bodyField
+            ? tsNode.childForFieldName?.(query.bodyField)?.text ?? ''
+            : content.slice(tsNode.startIndex, tsNode.endIndex);
+
+          const parentVars = this.collectParentScopes(tsNode, language, content);
+
+          const scope = this.analyseScope(body, params ?? [], fileImportedNames, fileModuleLevelVars, language, fileDefinedSymbols, bodyNode, parentVars);
+          if (scope.undefinedRefs.length)  undefinedRefs = scope.undefinedRefs;
+          if (scope.localVars.length)      localVars     = scope.localVars;
+          if (scope.instantiates.length)   instantiates  = scope.instantiates;
+        }
+
+        // Track module-level vars for scope analysis
+        if (ourType === 'variable' && tsNode.startPosition.column === 0) {
+          fileModuleLevelVars.push(name);
+        }
+
+        const nodeId = makeNodeId(filePath, name, line);
+        const graphNode: GraphNode = {
+          id: nodeId, type: nodeType, name, filePath,
+          line, endLine, language,
+          signature:   content.slice(declNode.startIndex, declNode.startIndex + 200).split('\n')[0].trim(),
+          returnType,
+          params,
+          modifiers,
+          docComment,
+          undefinedRefs,
+          localVars,
+          instantiates,
+          hash:      contentHash(content.slice(entry.node.startIndex, entry.node.endIndex)),
+          updatedAt: now,
+        };
+
+        nodes.push(graphNode);
+        if (nodeType === 'function' || nodeType === 'method') { functionNodes.set(tsNode.id, graphNode); }
+        edges.push({
+          id: makeEdgeId(fileNode.id, 'contains', nodeId),
+          fromId: fileNode.id, toId: nodeId, type: 'contains',
+        });
+
+        // Emit undefined_ref edges
+        if (undefinedRefs) {
+          for (const ref of undefinedRefs) {
+            edges.push({
+              id: makeEdgeId(nodeId, 'undefined_ref', `${filePath}::${ref}::0`),
+              fromId: nodeId,
+              toId:   `${filePath}::${ref}::0`,
+              type:   'undefined_ref',
+              metadata: { symbolName: ref },
+            });
+          }
+        }
+
+        // Emit instantiates edges
+        if (instantiates) {
+          for (const cls of instantiates) {
+            edges.push({
+              id: makeEdgeId(nodeId, 'instantiates', `__class__::${cls}`),
+              fromId: nodeId, toId: `__class__::${cls}`,
+              type: 'instantiates', metadata: { className: cls },
+            });
+          }
         }
       }
     });
@@ -641,6 +646,42 @@ export class TreeSitterParser {
     return null;
   }
 
+  // A declaration node and the names it binds. Go nests the declared names in
+  // specs (`var (…)`, `const (…)`, `type (…)`), and one spec can name several
+  // identifiers (`var a, b int`); every other language maps one node to one
+  // name. The spec is kept so line numbers and signatures stay on the actual
+  // declaration rather than on the block.
+  private declarationEntries(node: any, field: string, content: string): { name: string; node: any }[] {
+    if (node.type === 'var_declaration' || node.type === 'const_declaration' || node.type === 'type_declaration') {
+      const entries: { name: string; node: any }[] = [];
+      for (let i = 0; i < node.childCount; i++) {
+        const child = node.child(i);
+        if (child.type === 'var_spec' || child.type === 'const_spec'
+            || child.type === 'type_spec' || child.type === 'type_alias') {
+          for (const name of this.specNames(child)) { entries.push({ name, node: child }); }
+        }
+      }
+      return entries;
+    }
+
+    const name = this.getNodeName(node, field, content);
+    return name ? [{ name, node }] : [];
+  }
+
+  // Names bound by a single Go spec: the identifiers before its type or value.
+  private specNames(spec: any): string[] {
+    if (spec.type === 'type_spec' || spec.type === 'type_alias') {
+      const name = spec.childForFieldName?.('name')?.text?.trim();
+      return name ? [name] : [];
+    }
+    const names: string[] = [];
+    for (const child of spec.namedChildren ?? []) {
+      if (child.type !== 'identifier') { break; }
+      names.push(child.text.trim());
+    }
+    return names;
+  }
+
   private getCallName(node: any, pathFields: string[], _content: string): string | null {
     let current = node;
     for (const field of pathFields) {
@@ -683,11 +724,33 @@ export class TreeSitterParser {
           names.push(n.text.split(' as ').pop()?.trim() ?? n.text.trim());
         }
       });
+    } else if (language === 'go') {
+      // `import str "strings"` binds `str`; a plain spec binds the last path
+      // segment. Dot and blank imports bind no name to qualify.
+      this.walkTree(node, (n: any) => {
+        if (n.type !== 'import_spec') { return; }
+        const alias = n.childForFieldName?.('name')?.text?.trim();
+        const pkg = n.childForFieldName?.('path')?.text?.replace(/["`]/g, '').trim();
+        if (alias && alias !== '_' && alias !== '.') { names.push(alias); }
+        else if (!alias && pkg) { names.push(pkg.split('/').pop() ?? pkg); }
+      });
     }
     return [...new Set(names)].filter(n => n.length > 1);
   }
 
   private getImportSource(node: any, _content: string): string | null {
+    // Go keeps each path in an import_spec, one per declaration or inside a
+    // grouped `import (…)` block; they are joined so one node names them all.
+    if (node.type === 'import_declaration') {
+      const paths: string[] = [];
+      this.walkTree(node, (n: any) => {
+        if (n.type !== 'import_spec') { return; }
+        const p = n.childForFieldName?.('path')?.text?.replace(/["`]/g, '').trim();
+        if (p) { paths.push(p); }
+      });
+      if (paths.length) { return paths.join(', '); }
+    }
+
     // Look for string literal child (the module path)
     for (let i = 0; i < node.childCount; i++) {
       const child = node.child(i);
@@ -1364,29 +1427,31 @@ class RegexFallbackParser {
     const inlineBody = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\{`);
     const bodyBelow  = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\)(?:\\s+(?:const|noexcept|override|final|mutable))*\\s*$`);
     const keywordDeclaration = /^\s+(?:[\w@]+\s+)*(?:def|func|fun)\s+(?:<[^>]*>\s*)?(?:[\w:]+\s*\.\s*)?(\w+)/;
-    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean }> = [
+    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean; declared?: boolean }> = [
       { r: /(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/,                     t: 'class'     },
       { r: /(?:export\s+)?interface\s+(\w+)/,                                  t: 'interface' },
-      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function'  },
-      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function'  },
+      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function', declared: true },
+      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function', declared: true },
       { r: inlineBody,                                                        t: 'method'    },
       { r: bodyBelow,                                                         t: 'method', opensBodyBelow: true },
-      { r: keywordDeclaration,                                                t: 'method'    },
-      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable'  },
+      { r: keywordDeclaration,                                                t: 'method', declared: true },
+      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable', declared: true },
     ];
 
     for (let i = 0; i < lines.length; i++) {
-      for (const { r, t, opensBodyBelow } of patterns) {
+      for (const { r, t, opensBodyBelow, declared } of patterns) {
         const m = r.exec(lines[i]);
         if (!m || !m[1] || m[1] === '__file__') { continue; }
         if (opensBodyBelow && !opensBodyOnNextLine(lines, i)) { continue; }
-        // A name in either list only means this line might be a call statement,
-        // never that a real declaration should be dropped: `delete()` and
-        // `setup()` keep their node, `describe('…', () => {})` does not (#40).
-        if (
-          (KEYWORDS.has(m[1].toLowerCase()) || TEST_HOOKS.has(m[1].toLowerCase())) &&
-          this.isCallStatement(lines, i, m[1])
-        ) { continue; }
+        // Only a declaration keyword (def/func/fun/function/const...) proves that
+        // a name like `setup` or `delete` is declared here (#40). Without one,
+        // `describe("x") {` is a call with a trailing block (Swift, Kotlin).
+        // Class names are matched case-sensitively: `class Test` is real,
+        // "class for" is prose in a comment.
+        if (!declared) {
+          const word = t === 'class' || t === 'interface' ? m[1] : m[1].toLowerCase();
+          if (KEYWORDS.has(word) || TEST_HOOKS.has(word)) { continue; }
+        }
         if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(t)) { continue; }
         const nid = makeNodeId(filePath, m[1], i + 1);
         nodes.push({
@@ -1400,17 +1465,6 @@ class RegexFallbackParser {
     }
 
     return { filePath, language, nodes, edges, callRefs, parseErrors: [] };
-  }
-
-  // A bare `name(...)`/`name(...);` line calls the function when nothing opens
-  // a body after it. A declaration has a type or modifier before the name, or
-  // a `{` on this line or the next one.
-  private isCallStatement(lines: string[], lineIndex: number, name: string): boolean {
-    const line = lines[lineIndex].trim();
-    if (!line.startsWith(name)) { return false; }
-    if (!new RegExp(`^${name}\\s*\\(.*\\)\\s*;?$`).test(line)) { return false; }
-    const next = lines.slice(lineIndex + 1, lineIndex + 3).map(l => l.trim()).find(l => l !== '');
-    return !next?.startsWith('{');
   }
 }
 
