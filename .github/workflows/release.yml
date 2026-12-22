@@ -58,6 +58,10 @@ jobs:
       - name: Tests
         run: npm test
 
+      # Only this checkout changes: drops the empty Unreleased heading and dates
+      # the release with today's date, so the Marketplace shows both correctly.
+      - name: Finalize changelog
+        run: node scripts/finalize-changelog.js "${{ steps.version.outputs.version }}"
       - name: Package VSIX
         run: npx --yes "@vscode/vsce@${VSCE_VERSION}" package --no-git-tag-version --out "codelens-graph-${{ steps.version.outputs.version }}.vsix"
       - name: Check package contents

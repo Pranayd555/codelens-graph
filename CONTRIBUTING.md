@@ -85,8 +85,8 @@ Match the surrounding code: comment density, naming and idioms. Comments explain
    git checkout main && git pull
    git tag v0.4.0 && git push origin v0.4.0
    ```
-4. The **Release** workflow checks that the tag matches `package.json` and is on `main`, runs the tests, packages and checks the VSIX, publishes to the VS Code Marketplace and Open VSX with trusted publishing (no stored tokens), and creates a GitHub Release whose notes are that version's changelog section.
-5. Fast-forward `dev` to `main`, so the release merge commit isn't counted as "behind".
+4. The **Release** workflow checks that the tag matches `package.json` and is on `main`, runs the tests, removes the empty Unreleased heading from the packaged changelog and dates the release with the publish day, packages and checks the VSIX, publishes to the VS Code Marketplace and Open VSX with trusted publishing (no stored tokens), and creates a GitHub Release whose notes are that version's changelog section.
+5. Fast-forward `dev` to `main`, so the release merge commit isn't counted as "behind". If the release went out on a later day than step 1, correct its date in `changelog.md` too, since the workflow only changes the packaged copy.
 
 ## Reporting bugs and security issues
 

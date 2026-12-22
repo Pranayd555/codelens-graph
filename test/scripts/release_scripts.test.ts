@@ -95,6 +95,51 @@ describe('release:prepare', () => {
   });
 });
 
+describe('finalize-changelog (Release workflow)', () => {
+  let repo: Repo;
+  beforeEach(() => {
+    repo = new Repo();
+    repo.addUnreleasedNote('A fix users notice.');
+    assert.equal(repo.run('prepare-release.js', ['0.4.0']).code, 0);
+  });
+  afterEach(() => repo.cleanup());
+
+  it('drops the empty Unreleased section and dates the release, leaving the rest alone', () => {
+    const res = repo.run('finalize-changelog.js', ['0.4.0', '2030-01-02']);
+    assert.equal(res.code, 0, res.out);
+    assert.equal(repo.read('changelog.md'),
+      '# Changelog\n\n---\n\n## [0.4.0] - 2030-01-02\n\n### Fixed\n- A fix users notice.\n\n---\n\n## [0.3.1] - 2026-10-06\n\n### Changed\n- Old notes.\n\n---\n');
+  });
+
+  it('uses today (UTC) by default, and can run twice', () => {
+    const before = new Date().toISOString().slice(0, 10);
+    assert.equal(repo.run('finalize-changelog.js', ['v0.4.0']).code, 0);
+    assert.equal(repo.run('finalize-changelog.js', ['v0.4.0']).code, 0);
+    const after = new Date().toISOString().slice(0, 10);
+    const date = /## \[0\.4\.0\] - (\S+)/.exec(repo.read('changelog.md'))![1];
+    assert.ok([before, after].includes(date), date);
+  });
+
+  it('keeps CRLF line endings', () => {
+    repo.write('changelog.md', repo.read('changelog.md').replace(/\n/g, '\r\n'));
+    assert.equal(repo.run('finalize-changelog.js', ['0.4.0']).code, 0);
+    assert.ok(!/[^\r]\n/.test(repo.read('changelog.md')), 'all line breaks are CRLF');
+  });
+
+  it('refuses leftover Unreleased notes, a missing version, or bad arguments, without writing', () => {
+    const original = repo.read('changelog.md');
+    assert.match(repo.run('finalize-changelog.js', ['0.5.0']).out, /no "## \[0\.5\.0\]" section/);
+    assert.match(repo.run('finalize-changelog.js', []).out, /Usage/);
+    assert.match(repo.run('finalize-changelog.js', ['0.4.0', 'today']).out, /Usage/);
+    assert.equal(repo.read('changelog.md'), original);
+    repo.addUnreleasedNote('Forgotten.');
+    const res = repo.run('finalize-changelog.js', ['0.4.0']);
+    assert.equal(res.code, 1);
+    assert.match(res.out, /still has notes under "## \[Unreleased\]"/);
+    assert.match(repo.read('changelog.md'), /Forgotten/);
+  });
+});
+
 describe('Changelog check for pull requests', () => {
   let repo: Repo;
   beforeEach(() => { repo = new Repo(); });
