@@ -553,7 +553,7 @@ export class TreeSitterParser {
       if (!enclosing) { return; }
 
       const callTarget = tsNode.childForFieldName?.(query.callNamePath[0]);
-      const qualifier = callTarget?.type === 'member_expression'
+      const qualifier = callTarget?.type === 'member_expression' || callTarget?.type === 'attribute'
         ? callTarget.childForFieldName?.('object')?.text?.trim()
         : undefined;
       const line = tsNode.startPosition.row + 1;
@@ -621,6 +621,14 @@ export class TreeSitterParser {
   private getNodeName(node: any, field: string, _content: string): string | null {
     const bound = this.boundFunction(node);
     if (bound) { return bound.name; }
+
+    // Python `assignment`/`augmented_assignment` have no name field; the bound
+    // name is the `left` field. Attributes (`self.repo = ...`) and tuple
+    // patterns have no single name and are skipped.
+    if (node.type === 'assignment' || node.type === 'augmented_assignment') {
+      const left = node.childForFieldName?.('left');
+      return left?.type === 'identifier' ? left.text.trim() : null;
+    }
 
     // Try field name first
     const named = node.childForFieldName?.(field);
@@ -690,6 +698,10 @@ export class TreeSitterParser {
     // Handle member expressions: obj.method → extract "method"
     if (current.type === 'member_expression') {
       return current.childForFieldName?.('property')?.text?.trim() ?? null;
+    }
+    // Python's equivalent: self.repo.get → "get"; the receiver is the qualifier.
+    if (current.type === 'attribute') {
+      return current.childForFieldName?.('attribute')?.text?.trim() ?? null;
     }
     if (current.type === 'identifier') { return current.text.trim(); }
     return null;
@@ -926,6 +938,23 @@ export class TreeSitterParser {
 
     for (let i = 0; i < paramsNode.childCount; i++) {
       const child = paramsNode.child(i);
+      // Python parameter nodes carry no uniform name field: `typed_parameter`
+      // and both splat patterns only expose the identifier as a named child.
+      if (child.type === 'typed_parameter' || child.type === 'typed_default_parameter'
+          || child.type === 'list_splat_pattern' || child.type === 'dictionary_splat_pattern') {
+        const nameNode = child.childForFieldName?.('name')
+          ?? (child.namedChildren ?? []).find((c: any) => c.type === 'identifier');
+        const name = nameNode?.text?.trim();
+        if (name && /^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) {
+          params.push({
+            name,
+            type:         child.childForFieldName?.('type')?.text?.trim(),
+            defaultValue: child.childForFieldName?.('value')?.text?.trim(),
+            rest:         child.type === 'list_splat_pattern' || child.type === 'dictionary_splat_pattern',
+          });
+        }
+        continue;
+      }
       if (['identifier', 'required_parameter', 'optional_parameter',
            'rest_parameter', 'default_parameter', 'typed_parameter',
            'assignment_pattern', 'rest_pattern', 'object_pattern', 'array_pattern'].includes(child.type)) {
@@ -994,7 +1023,8 @@ export class TreeSitterParser {
 
   // ── Scope analysis (same logic as before, now applied to real AST bodies) ─
 
-  private stripStringsAndComments(code: string): string {
+  private stripStringsAndComments(code: string, language: string = 'javascript'): string {
+    const python = language === 'python';
     let result = '';
     let i = 0;
     const len = code.length;
@@ -1002,13 +1032,23 @@ export class TreeSitterParser {
       const char = code[i];
       const next = code[i + 1];
 
-      if (char === '/' && next === '/') {
+      if (!python && char === '/' && next === '/') {
         i += 2;
         while (i < len && code[i] !== '\n') { i++; }
-      } else if (char === '/' && next === '*') {
+      } else if (!python && char === '/' && next === '*') {
         i += 2;
         while (i < len && !(code[i] === '*' && code[i + 1] === '/')) { i++; }
         i += 2;
+      } else if (python && char === '#') {
+        while (i < len && code[i] !== '\n') { i++; }
+      } else if (python && (code.startsWith('"""', i) || code.startsWith("'''", i))) {
+        const fence = code.slice(i, i + 3);
+        i += 3;
+        while (i < len && !code.startsWith(fence, i)) {
+          if (code[i] === '\\') { i += 2; }
+          else { i++; }
+        }
+        i += 3;
       } else if (char === '"' || char === "'") {
         const quote = char;
         i++;
@@ -1024,7 +1064,7 @@ export class TreeSitterParser {
           else { i++; }
         }
         i++;
-      } else if (char === '/') {
+      } else if (!python && char === '/') {
         let j = i + 1;
         let isRegex = false;
         while (j < len && code[j] !== '\n') {
@@ -1253,11 +1293,11 @@ export class TreeSitterParser {
     bodyAstNode: any = null,
     parentVars: string[] = []
   ): { undefinedRefs: string[]; localVars: string[]; instantiates: string[] } {
-    const withoutStrings = this.stripStringsAndComments(body);
+    const withoutStrings = this.stripStringsAndComments(body, language);
     const cleanBody = this.stripTypeAnnotations(withoutStrings);
     const localVars: string[] = [];
     const localPatterns: RegExp[] = language === 'python'
-      ? [/^\s+(\w+)\s*=/gm, /for\s+(\w+)\s+in/g, /except\s+\w+\s+as\s+(\w+)/g]
+      ? [/^\s*(\w+)\s*=/gm, /for\s+(\w+)\s+in/g, /except\s+\w+\s+as\s+(\w+)/g]
       : [/(?:const|let|var)\s+(\w+)/g, /(?:const|let|var)\s+\{([^}]+)\}/g,
          /(?:const|let|var)\s+\[([^\]]+)\]/g,
          /for\s*\(\s*(?:const|let|var)\s+(\w+)/g, /catch\s*\(\s*(\w+)\s*\)/g];
@@ -1314,12 +1354,33 @@ export class TreeSitterParser {
       'Bun','Deno',
     ]);
 
+    // Names that Python resolves without an import. Kept separate so the
+    // JavaScript list above is untouched.
+    const PYTHON_BUILTINS = new Set([
+      'abs','aiter','all','anext','any','ascii','bin','bool','breakpoint','bytearray',
+      'bytes','callable','chr','classmethod','compile','complex','delattr','dict','dir',
+      'divmod','enumerate','eval','exec','filter','float','format','frozenset','getattr',
+      'globals','hasattr','hash','help','hex','id','input','int','isinstance','issubclass',
+      'iter','len','list','locals','map','max','memoryview','min','next','object','oct',
+      'open','ord','pow','print','property','range','repr','reversed','round','set',
+      'setattr','slice','sorted','staticmethod','str','sum','super','tuple','type','vars',
+      'zip','__import__','True','False','None','NotImplemented','Ellipsis',
+      'BaseException','Exception','ArithmeticError','AssertionError','AttributeError',
+      'EOFError','ImportError','IndexError','KeyError','KeyboardInterrupt','LookupError',
+      'MemoryError','NameError','NotImplementedError','OSError','IOError','OverflowError',
+      'RecursionError','RuntimeError','StopIteration','StopAsyncIteration','SyntaxError',
+      'IndentationError','TabError','SystemError','SystemExit','TypeError','UnboundLocalError',
+      'UnicodeError','UnicodeDecodeError','UnicodeEncodeError','UnicodeTranslateError',
+      'ValueError','ZeroDivisionError',
+    ]);
+
     const inScope = new Set([
       ...params.map(p => p.name),
       ...localVars, ...fileImportedNames, ...fileModuleLevelVars,
       ...fileDefinedSymbols,
       ...parentVars,
       ...JS_BUILTINS,
+      ...(language === 'python' ? PYTHON_BUILTINS : []),
     ]);
 
     const instantiates: string[] = [];
