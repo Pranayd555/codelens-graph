@@ -61,11 +61,23 @@ describe('ContextBuilder token budget', () => {
     assert.equal(line.split(', ').length, 15);
   });
 
-  it('the rendered context stays within maxTokenBudget', { todo: 'BUG #21: trimToBudget (contextBuilder.ts:140-161) budgets only compact node JSON; snippets, warnings and file lists are not counted (deep mode: ~3.8k tokens for a 2k budget)' }, () => {
+  it('the rendered context stays within maxTokenBudget', () => {
     for (const mode of ['short', 'deep'] as const) {
-      const ctx = cb.build('process order totals', 2, 2000, mode);
-      assert.ok(ctx.tokenEstimate <= 2000, `${mode}: ${ctx.tokenEstimate} tokens for a 2000 budget`);
+      for (const budget of [300, 1000, 2000]) {
+        const ctx = cb.build('process order totals', 2, budget, mode);
+        const size = Math.ceil(cb.buildSystemPromptInjection(ctx, mode).length / 4);
+        assert.ok(ctx.tokenEstimate <= budget && size <= budget, `${mode}: ${size} tokens for a ${budget} budget`);
+        assert.ok(ctx.subgraph.nodes.length > 0, `${mode}: a ${budget} budget still returns symbols`);
+      }
     }
+  });
+
+  it('drops the file overviews before symbols when space is short', () => {
+    const tight = cb.build('process order totals', 2, 300);
+    const out = cb.buildSystemPromptInjection(tight);
+    assert.equal(section(out, 'All workspace files'), null);
+    assert.ok(renderedSymbols(out).length > 0);
+    assert.ok(section(cb.buildSystemPromptInjection(cb.build('process order totals', 2, 100000)), 'All workspace files'));
   });
 });
 

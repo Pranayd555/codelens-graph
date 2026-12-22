@@ -132,6 +132,8 @@ export interface AgentContext {
   tokenEstimate: number;
   generatedAt: number;
   depVisibility?: 'full' | 'metadata' | 'hidden';
+  // File overviews left out because the token budget had no room for them.
+  omitted?: { fileMap?: boolean; fileList?: boolean };
 }
 
 // NEW: a concrete issue the graph found that the agent should fix

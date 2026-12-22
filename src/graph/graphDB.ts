@@ -1136,6 +1136,45 @@ export class GraphDB {
     return { nodes: resultNodes, edges: resultEdges };
   }
 
+  // What may break when a symbol changes: its callers, their callers and so on,
+  // nearest first. Unlike bfsExpand this only walks towards dependents, so a
+  // symbol's own callees and the other symbols in its file are not included.
+  findDependents(id: string, depth: number): Array<{ node: GraphNode; hops: number }> {
+    this.refreshFromDiskIfChanged();
+    const seen = new Set([id]);
+    const found: Array<{ node: GraphNode; hops: number }> = [];
+    let frontier = [id];
+    for (let hops = 1; hops <= depth && frontier.length > 0; hops++) {
+      const next: string[] = [];
+      for (const current of frontier) {
+        for (const edge of this.getEdgesTo(current)) {
+          if (edge.type === 'contains' || edge.type === 'imports' || seen.has(edge.fromId)) { continue; }
+          seen.add(edge.fromId);
+          const node = this.getNode(edge.fromId);
+          if (node) { found.push({ node, hops }); next.push(edge.fromId); }
+        }
+      }
+      frontier = next;
+    }
+    return found;
+  }
+
+  // Files whose import of the symbol's file names the symbol.
+  findImporters(symbol: GraphNode): string[] {
+    const file = this.getEdgesTo(symbol.id, 'contains').map(e => this.getNode(e.fromId)).find(n => n?.type === 'file');
+    if (!file) { return []; }
+    const files = new Set<string>();
+    for (const edge of this.getEdgesTo(file.id, 'imports')) {
+      const source = edge.metadata?.source;
+      const imports = this.getEdgesFrom(edge.fromId, 'imports').map(e => this.getNode(e.toId));
+      const named = imports.some(n => n?.type === 'import' && n.name === source
+        && (n.signature ?? '').split(/[^\w$]+/).includes(symbol.name));
+      const importer = named ? this.getNode(edge.fromId) : null;
+      if (importer) { files.add(importer.filePath); }
+    }
+    return [...files].sort();
+  }
+
   // ── Snapshots ─────────────────────────────────────────────────────────────
 
   saveSnapshot(snapshot: GraphSnapshot): void {
