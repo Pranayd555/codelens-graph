@@ -12,7 +12,8 @@ import { isConfigPath, isNodeModulePath } from '../utils';
 // 4: non-ASCII parameter names (#43); the regex fallback no longer indexes
 // indented call statements as methods (#44).
 // 5: Go import names, imported packages in scope, and type/var/const
-// declarations, including grouped blocks (#38).
+// declarations, including grouped blocks (#38); declarations named like
+// keywords or test hooks are kept (#40).
 export const PARSER_VERSION = '5';
 
 // ─── Language → WASM mapping ──────────────────────────────────────────────────
@@ -416,8 +417,10 @@ export class TreeSitterParser {
       if (ourType === 'variable' && (this.isCommonJsRequire(tsNode) || this.declaresBoundFunction(tsNode))) { return; }
       const name = this.getNodeName(tsNode, query.nameField, content);
       if (!name || name === '__file__') { return; }
-      if (KEYWORDS.has(name.toLowerCase())) { return; }
-      if (TEST_HOOKS.has(name.toLowerCase())) { return; }
+      // No KEYWORDS/TEST_HOOKS filter on declarations: a reserved word can't be
+      // a declaration name, and test hooks are calls, not declarations, so this
+      // walk never sees `it('...', () => {})`. Filtering by name dropped real
+      // symbols like `delete()`, `setup()` and Rust `fn new` (#40).
       if (ourType === 'variable' && isInsideFunctionOrMethod(tsNode)) { return; }
       fileDefinedSymbols.push(name);
     });
@@ -437,8 +440,6 @@ export class TreeSitterParser {
       for (const entry of this.declarationEntries(tsNode, query.nameField, content)) {
         const name = entry.name;
         if (name === '__file__') { continue; }
-        if (KEYWORDS.has(name.toLowerCase())) { continue; }
-        if (TEST_HOOKS.has(name.toLowerCase())) { continue; }
 
         const declNode = bound?.declaration ?? entry.node;
         const nodeType = bound?.isClassField ? 'method' : ourType;
@@ -1487,24 +1488,31 @@ class RegexFallbackParser {
     const inlineBody = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\{`);
     const bodyBelow  = new RegExp(`${methodHead}(\\w+)\\s*\\([^;]*\\)(?:\\s+(?:const|noexcept|override|final|mutable))*\\s*$`);
     const keywordDeclaration = /^\s+(?:[\w@]+\s+)*(?:def|func|fun)\s+(?:<[^>]*>\s*)?(?:[\w:]+\s*\.\s*)?(\w+)/;
-    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean }> = [
+    const patterns: Array<{ r: RegExp; t: NodeType; opensBodyBelow?: boolean; declared?: boolean }> = [
       { r: /(?:export\s+)?(?:abstract\s+)?class\s+(\w+)/,                     t: 'class'     },
       { r: /(?:export\s+)?interface\s+(\w+)/,                                  t: 'interface' },
-      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function'  },
-      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function'  },
+      { r: /(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/,                 t: 'function', declared: true },
+      { r: /(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s+)?\(.*\)\s*=>/,      t: 'function', declared: true },
       { r: inlineBody,                                                        t: 'method'    },
       { r: bodyBelow,                                                         t: 'method', opensBodyBelow: true },
-      { r: keywordDeclaration,                                                t: 'method'    },
-      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable'  },
+      { r: keywordDeclaration,                                                t: 'method', declared: true },
+      { r: /^(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/,                     t: 'variable', declared: true },
     ];
 
     for (let i = 0; i < lines.length; i++) {
-      for (const { r, t, opensBodyBelow } of patterns) {
+      for (const { r, t, opensBodyBelow, declared } of patterns) {
         const m = r.exec(lines[i]);
         if (!m || !m[1] || m[1] === '__file__') { continue; }
         if (opensBodyBelow && !opensBodyOnNextLine(lines, i)) { continue; }
-        if (KEYWORDS.has(m[1].toLowerCase())) { continue; }
-        if (TEST_HOOKS.has(m[1].toLowerCase())) { continue; }
+        // Only a declaration keyword (def/func/fun/function/const...) proves that
+        // a name like `setup` or `delete` is declared here (#40). Without one,
+        // `describe("x") {` is a call with a trailing block (Swift, Kotlin).
+        // Class names are matched case-sensitively: `class Test` is real,
+        // "class for" is prose in a comment.
+        if (!declared) {
+          const word = t === 'class' || t === 'interface' ? m[1] : m[1].toLowerCase();
+          if (KEYWORDS.has(word) || TEST_HOOKS.has(word)) { continue; }
+        }
         if (isNodeModulePath(filePath) && ['function', 'method', 'variable', 'import'].includes(t)) { continue; }
         const nid = makeNodeId(filePath, m[1], i + 1);
         nodes.push({

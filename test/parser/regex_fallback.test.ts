@@ -81,6 +81,21 @@ public:
     assert.equal(get(rb, 'greet').type, 'method');
   });
 
+  it('keeps declarations named like keywords or test hooks, but not calls with a trailing block', async () => {
+    const swift = await fx.parse('Spec.swift', 'class CalcSpec: QuickSpec {\n  override func setUp() {\n  }\n  override func spec() {\n    describe("add") {\n      it("sums") {\n      }\n    }\n  }\n}\n');
+    assert.deepEqual(namesOf(swift, 'method'), ['setUp', 'spec']);
+
+    const kt = await fx.parse('Spec.kt', 'class CalcSpec : FunSpec({\n    test("adds") {\n    }\n})\nclass Test {\n    fun setup() {\n    }\n}\n// base class for tests\n');
+    assert.deepEqual(namesOf(kt, 'method'), ['setup']);
+    assert.deepEqual(namesOf(kt, 'class'), ['CalcSpec', 'Test']);
+
+    const rb = await fx.parse('repo.rb', 'class Repo\n  def self.new(x)\n  end\n  def setup\n  end\nend\n');
+    assert.deepEqual(namesOf(rb, 'method'), ['new', 'setup']);
+
+    const php = await fx.parse('Repo.php', '<?php\nclass Repo {\n  public function delete($id) {\n  }\n}\n');
+    assert.deepEqual(namesOf(php, 'function'), ['delete']);
+  });
+
   it('C (.c and .h): file node, language c', async () => {
     const c = await fx.parse('u.c', '#include <stdio.h>\nint add(int a, int b) {\n  return a + b;\n}\n');
     assertRegexShape(c, 'c');
