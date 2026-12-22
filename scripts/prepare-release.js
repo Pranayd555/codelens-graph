@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Prepares a release on dev: turns `## [Unreleased]` in changelog.md into
 // `## [x.y.z] - YYYY-MM-DD` (with a fresh, empty Unreleased section above it)
-// and sets the version in package.json, package-lock.json and the README.
+// and sets the version in package.json, package-lock.json, the README and the
+// bug report form's example.
 // Usage: npm run release:prepare -- 0.4.0
 'use strict';
 const fs = require('fs');
@@ -53,8 +54,14 @@ write('package-lock.json', (JSON.stringify(lock, null, 2) + '\n').replace(/\n/g,
 const readme = read('README.md');
 write('README.md', readme.replace(/codelens-graph-\d+\.\d+\.\d+\.vsix/g, `codelens-graph-${version}.vsix`));
 
+// Bug report form: the example in its version field.
+const bugForm = '.github/ISSUE_TEMPLATE/bug_report.yml';
+if (fs.existsSync(path.join(root, bugForm))) {
+  write(bugForm, read(bugForm).replace(/(placeholder: ")\d+\.\d+\.\d+(")/, `$1${version}$2`));
+}
+
 console.log(`Prepared ${version}:`);
 console.log(`  changelog.md       Unreleased → [${version}] - ${date}`);
 console.log(`  package.json       ${pkg.version} → ${version}`);
-console.log('  package-lock.json, README.md');
+console.log('  package-lock.json, README.md, bug report form');
 console.log('\nNext: review the notes, commit "Release ' + version + '", and open a pull request from dev to main.');
