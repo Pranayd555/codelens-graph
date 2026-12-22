@@ -78,14 +78,14 @@ function classifyTask(task: string): TierResult {
 
   if (/refactor|rename.*everywhere|move.*to|extract|change.*signature|update.*all.*call|migrate|replace.*across/.test(t)) {
     return {
-      tier: 4, label: 'Cross-file refactor', cost: '~600-1200 tokens',
+      tier: 4, label: 'Cross-file refactor', cost: 'up to ~1500 tokens',
       nextTool: 'codelens_context + codelens_impact',
       instruction: 'Call codelens_context then codelens_impact. Tracing callers or impact helps verify changes.',
     };
   }
 
   return {
-    tier: 3, label: 'Feature / bug fix', cost: '~200-500 tokens', nextTool: 'codelens_context',
+    tier: 3, label: 'Feature / bug fix', cost: 'up to ~1000 tokens', nextTool: 'codelens_context',
     instruction: 'Call codelens_context for codebase context. You may also use other specific tools (like codelens_text_search or codelens_node) as necessary.',
   };
 }
@@ -166,6 +166,15 @@ export class MCPServer {
     const off = findDisabledWorkspace(this.defaultWorkspaceRoot || process.cwd());
     if (off) { return path.resolve(off); }
 
+    // The project this server was started for wins over whichever VS Code
+    // window was active last: the path it was given, else (--auto) the project
+    // the agent runs in.
+    if (this.defaultWorkspaceRoot && fs.existsSync(this.defaultWorkspaceRoot)) {
+      return path.resolve(this.defaultWorkspaceRoot);
+    }
+    const own = this.workspaceContaining(process.cwd());
+    if (own) { return own; }
+
     // Try reading active-workspaces.json global registry
     const registryPath = path.join(os.homedir(), '.codelens', 'active-workspaces.json');
     if (fs.existsSync(registryPath)) {
@@ -207,6 +216,18 @@ export class MCPServer {
     }
     if (fs.existsSync(path.join(dir, '.codelens', 'codelens-graph.db'))) { return true; }
     return this.isOpenInVsCode(dir);
+  }
+
+  // The nearest folder at or above dir that is indexed or open in VS Code. Stops
+  // at the home folder: agents often start servers there for every project, so it
+  // says nothing about which one is meant.
+  private workspaceContaining(dir: string): string | undefined {
+    const home = path.resolve(os.homedir());
+    for (let curr = path.resolve(dir); curr !== home; curr = path.dirname(curr)) {
+      if (fs.existsSync(path.join(curr, '.codelens', 'codelens-graph.db')) || this.isOpenInVsCode(curr)) { return curr; }
+      if (path.dirname(curr) === curr) { break; }
+    }
+    return undefined;
   }
 
   // Whether a VS Code window with the CodeLens extension has this workspace open.
@@ -423,7 +444,7 @@ export class MCPServer {
       },
       async ({ task, workspace }: { task: string; workspace?: string }) => {
         const r     = classifyTask(task);
-        const { db } = await this.getWorkspaceContext(workspace);
+        const { db, workspaceRoot } = await this.getWorkspaceContext(workspace);
         const stats = db.getStats();
         const next  = r.tier === 1
           ? '✅ No CodeLens call needed. Proceed directly.'
@@ -436,7 +457,7 @@ export class MCPServer {
           '',
           next,
           '',
-          'Graph: ' + stats.totalNodes + ' symbols · ' + stats.fileCount + ' files indexed',
+          'Graph: ' + stats.totalNodes + ' symbols · ' + stats.fileCount + ' files indexed · ' + path.basename(workspaceRoot),
         ].join('\n'));
       }
     );
@@ -494,7 +515,7 @@ export class MCPServer {
       {
         task:       z.string(),
         max_depth:  z.number().optional().default(2),
-        max_tokens: z.number().optional().default(2500),
+        max_tokens: z.number().optional().describe('Cap on the size of the whole answer. Default: 1000 (short), 2500 (deep)'),
         mode:       z.enum(['short', 'deep']).optional().default('short'),
         scope:      z.enum(['workspace', 'deps', 'all']).optional().default('workspace').describe('Filter context to: "workspace" (default, excludes node_modules/configs), "deps" (only node_modules and configs), or "all" (includes everything). Use "deps" or "all" only if the task explicitly requires inspecting external dependencies or config files.'),
         workspace:  z.string().optional().describe('Optional workspace override path')
@@ -509,15 +530,18 @@ export class MCPServer {
       }) => {
         const { db, contextBuilder } = await this.getWorkspaceContext(workspace);
         db.refreshFromDiskIfChanged();
-        const ctx    = contextBuilder.build(task, max_depth ?? 2, max_tokens ?? 2500, mode, scope ?? 'workspace');
-        const output = contextBuilder.buildSystemPromptInjection(ctx, mode);
-        const header = [
+        const headerFor = (symbols: number, tokens: number) => [
           '## CodeLens Context: "' + task + '" (' + mode + ' mode)',
-          'Symbols: ' + ctx.subgraph.nodes.length + ' | ~' + ctx.tokenEstimate + ' tokens',
+          'Symbols: ' + symbols + ' | ~' + tokens + ' tokens',
           'READ ONLY the file:line combinations listed — not whole files.',
           '',
         ].join('\n');
-        return txt(header + output);
+        // The cap is for the whole answer, so this header counts too.
+        const cap    = max_tokens ?? (mode === 'deep' ? 2500 : 1000);
+        const budget = cap - Math.ceil(headerFor(9999, 9999).length / 4);
+        const ctx    = contextBuilder.build(task, max_depth ?? 2, budget, mode, scope ?? 'workspace');
+        const output = contextBuilder.buildSystemPromptInjection(ctx, mode);
+        return txt(headerFor(ctx.subgraph.nodes.length, ctx.tokenEstimate) + output);
       }
     );
 
@@ -584,8 +608,8 @@ export class MCPServer {
 
     tool(
       'codelens_impact',
-      'Calculate the transitive impact radius/dependency tree of changing a symbol. '
-      + 'Use before major refactoring (Tier 4) to list all files and symbols that may break or require updates.',
+      'List what depends on a symbol: its direct and indirect callers, and files that import it. '
+      + 'Use before major refactoring (Tier 4) to see what may break or require updates.',
       {
         symbol: z.string(),
         depth: z.number().optional().default(3),
@@ -597,20 +621,30 @@ export class MCPServer {
         const targets = db.searchNodes(symbol, 3).filter(n => n.name === symbol);
         if (!targets.length) { return txt('"' + symbol + '" not found.'); }
         const t = targets[0];
-        const { nodes, edges } = db.bfsExpand([t.id], depth ?? 3);
-        const impacted = nodes.filter(n => n.id !== t.id && edges.some(e => e.fromId === n.id || e.toId === n.id));
+        const impacted = db.findDependents(t.id, depth ?? 3);
         const maxImpacted = 50;
         const shownImpacted = impacted.slice(0, maxImpacted);
+        const describe = ({ node, hops }: { node: GraphNode; hops: number }) =>
+          '  - [' + node.type + '] ' + node.name + ' @ ' + this.rel(node.filePath, workspaceRoot) + ':' + node.line
+          + (hops > 1 ? ' (indirect)' : '');
+        const listed = new Set(impacted.map(i => i.node.filePath));
+        const importers = db.findImporters(t).filter(f => !listed.has(f));
         const lines = [
           '## Impact: "' + symbol + '"',
           'Definition: ' + this.rel(t.filePath, workspaceRoot) + ':' + t.line,
           'Signature: ' + (t.signature?.slice(0, 120) ?? 'N/A'),
           '',
           impacted.length + ' affected symbol(s):',
-          ...shownImpacted.map(n => '  - [' + n.type + '] ' + n.name + ' @ ' + this.rel(n.filePath, workspaceRoot) + ':' + n.line),
+          ...shownImpacted.map(describe),
         ];
         if (impacted.length > maxImpacted) {
           lines.push(`  - ... and ${impacted.length - maxImpacted} more symbols.`);
+        }
+        if (importers.length) {
+          const maxImporters = 20;
+          lines.push('', 'Also imported by ' + importers.length + ' file(s):',
+            ...importers.slice(0, maxImporters).map(f => '  - ' + this.rel(f, workspaceRoot)));
+          if (importers.length > maxImporters) { lines.push(`  - ... and ${importers.length - maxImporters} more files.`); }
         }
         if (t.undefinedRefs?.length) {
           lines.push('', 'Existing undefined refs: ' + t.undefinedRefs.slice(0, 20).join(', ') + (t.undefinedRefs.length > 20 ? ` (+ ${t.undefinedRefs.length - 20} more)` : ''));
@@ -826,6 +860,7 @@ export class MCPServer {
         }
         return txt([
           '## CodeLens Status',
+          '- Workspace: ' + workspaceRoot,
           '- Files indexed: ' + stats.fileCount,
           '- Total symbols: ' + stats.totalNodes,
           '- Relationships: ' + stats.totalEdges,

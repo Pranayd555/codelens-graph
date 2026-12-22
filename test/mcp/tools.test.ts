@@ -196,6 +196,15 @@ describe('MCP server tools (contract)', { timeout: 120000 }, () => {
       assert.ok(text.includes('this.total = multiply(add(x, 1), 2);'), text);
     });
 
+    it('the whole answer stays within max_tokens, or the default for the mode', async () => {
+      const task = 'change how Calculator compute works';
+      for (const [args, cap] of [[{}, 1000], [{ mode: 'deep' }, 2500], [{ max_tokens: 250 }, 250], [{ mode: 'deep', max_tokens: 400 }, 400]] as const) {
+        const { text } = await client.call('codelens_context', { task, ...args });
+        assert.ok(text.length / 4 <= cap, `${JSON.stringify(args)}: ${text.length / 4} tokens`);
+        assert.match(text, /`Calculator`/);
+      }
+    });
+
     it('max_tokens bounds the estimate', async () => {
       const small = await client.call('codelens_context', { task: 'change how Calculator compute works', mode: 'deep', max_tokens: 200 });
       const big = await client.call('codelens_context', { task: 'change how Calculator compute works', mode: 'deep' });
@@ -277,6 +286,17 @@ describe('MCP server tools (contract)', { timeout: 120000 }, () => {
       assert.match(text, /\d+ affected symbol\(s\):/);
       assert.match(text, /- \[method\] compute @ src\/calculator\.ts:9/);
       assert.match(text, /- \[function\] runApp @ src\/app\.ts:3/);
+    });
+
+    it('leaves out what does not depend on the symbol: its callees and the rest of its file', async () => {
+      const { text } = await client.call('codelens_impact', { symbol: 'multiply' });
+      assert.match(text, /^2 affected symbol\(s\):\n {2}- \[method\] compute @ src\/calculator\.ts:9\n {2}- \[function\] runApp @ src\/app\.ts:3 \(indirect\)$/m);
+      assert.doesNotMatch(text, /\] add @|math\.ts:0|Also imported by/);
+    });
+
+    it('lists files that import a symbol nothing calls', async () => {
+      const { text } = await client.call('codelens_impact', { symbol: 'Calculator' });
+      assert.match(text, /^Also imported by 1 file\(s\):\n {2}- src\/app\.ts$/m);
     });
 
     it('depth limits the radius, and an unknown symbol is reported', async () => {
