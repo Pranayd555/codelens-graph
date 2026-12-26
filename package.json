@@ -268,7 +268,7 @@
     }
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "d3": "^7.9.2",
     "sql.js": "^1.17.0",
     "tree-sitter-wasms": "^0.1.13",
