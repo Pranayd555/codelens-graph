@@ -217,8 +217,8 @@ describe('formatUsageReport', () => {
     const tools = [...old.matchAll(/^ {2}· (\S+) ×(\d+)/gm)].map(m => `${m[1]}×${m[2]}`);
     assert.equal(tools[0], 'codelens_search×2');
     assert.deepEqual(new Set(tools), new Set(['codelens_search×2', 'codelens_triage×1', 'codelens_context×1']));
-    // Unknown tools fall back to the default per-call estimate.
-    assert.match(sessionBlock(formatUsageReport(logs), 1), /· mystery_tool ×1 \(~50 tokens\)/);
+    // Unknown tools have logged estimates too.
+    assert.match(sessionBlock(formatUsageReport(logs), 1), /· mystery_tool ×1 \(~7 tokens\)/);
   });
 
   it('lists every call with its time, tool, trimmed input and cost', () => {
@@ -228,10 +228,12 @@ describe('formatUsageReport', () => {
     assert.match(old, new RegExp(`task="${'z'.repeat(60)}" → 500 tokens`), 'input values are cut to 60 characters');
   });
 
-  it('per-tool token figures agree with the session\'s "Tokens used"', { todo: 'BUG #28: mcpLogger.ts:403-404 prices the tool breakdown from a static table (TOOL_TOKEN_COST), not the logged tokensEst' }, () => {
+  it('per-tool token figures agree with the session\'s "Tokens used"', () => {
     const old = sessionBlock(formatUsageReport(logs), 2);
     const total = Number(old.match(/Tokens used: ~(\d+)/)![1]);
     const perTool = [...old.matchAll(/^ {2}· \S+ ×\d+ \(~(\d+) tokens\)$/gm)].reduce((s, m) => s + Number(m[1]), 0);
     assert.equal(perTool, total);
+    assert.match(old, /· codelens_search ×2 \(~100 tokens\)/);
+    assert.match(old, /· codelens_context ×1 \(~500 tokens\)/);
   });
 });
