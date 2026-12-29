@@ -21,20 +21,6 @@ export interface ToolCallLog {
   sessionId:  string;   // groups calls within one MCP session
 }
 
-// Approximate token cost per tool call (based on typical response sizes)
-const TOOL_TOKEN_COST: Record<string, number> = {
-  codelens_triage:       10,
-  codelens_search:       50,
-  codelens_node:         80,
-  codelens_files:        120,
-  codelens_relations:    100,
-  codelens_context:      400,
-  codelens_impact:       300,
-  codelens_status:       30,
-  codelens_text_search:  60,
-  codelens_dependencies: 80,
-};
-
 export class MCPLogger {
   private logPath: string;
   private sessionId: string;
@@ -161,11 +147,17 @@ export function formatUsageReport(logs: ToolCallLog[]): string {
   for (const [sid, calls] of [...sessions.entries()].reverse()) {
     const totalTokens   = calls.reduce((s, c) => s + c.tokensEst, 0);
     const totalDuration = calls.reduce((s, c) => s + c.durationMs, 0);
-    const toolCounts    = calls.reduce((m, c) => { m[c.tool]=(m[c.tool]||0)+1; return m; }, {} as Record<string,number>);
-    const contextCalls  = toolCounts['codelens_context'] || 0;
-    const searchCalls   = toolCounts['codelens_search']  || 0;
+    const tools = new Map<string, { count: number; tokens: number }>();
+    for (const call of calls) {
+      const usage = tools.get(call.tool) ?? { count: 0, tokens: 0 };
+      usage.count++;
+      usage.tokens += call.tokensEst;
+      tools.set(call.tool, usage);
+    }
+    const contextCalls  = tools.get('codelens_context')?.count ?? 0;
+    const searchCalls   = tools.get('codelens_search')?.count ?? 0;
     const savedEst      = contextCalls * 1800 + searchCalls * 400;
-    const usedTriage    = (toolCounts['codelens_triage'] || 0) > 0;
+    const usedTriage    = tools.has('codelens_triage');
     const firstCall     = calls[0].ts;
 
     lines.push(`## Session ${sessionNum++} — ${firstCall.slice(0,16).replace('T',' ')}`);
@@ -173,9 +165,8 @@ export function formatUsageReport(logs: ToolCallLog[]): string {
     lines.push(`- Estimated tokens saved vs file reading: ~${savedEst}`);
     lines.push(`- Triage used: ${usedTriage ? '✅ yes' : '❌ no — agent skipped codelens_triage'}`);
     lines.push('- Tool breakdown:');
-    for (const [tool, count] of Object.entries(toolCounts).sort(([,a],[,b]) => b-a)) {
-      const estCost = TOOL_TOKEN_COST[tool] ?? 50;
-      lines.push(`  · ${tool} ×${count} (~${estCost * count} tokens)`);
+    for (const [tool, { count, tokens }] of [...tools].sort(([, a], [, b]) => b.count - a.count)) {
+      lines.push(`  · ${tool} ×${count} (~${tokens} tokens)`);
     }
 
     // Show individual calls

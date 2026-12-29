@@ -6,6 +6,9 @@ All notable changes to the **CodeLens Graph** extension will be documented in th
 
 ## [Unreleased]
 
+### Fixed
+- The MCP usage report now adds up the logged token estimates for each tool, so its breakdown matches the session total even for unfamiliar tools (#28).
+
 ---
 
 ## [0.5.0] - 2026-12-22
